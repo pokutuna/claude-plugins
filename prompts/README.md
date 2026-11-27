@@ -9,7 +9,7 @@ Anthropic 公式のモデル別プロンプトガイドからの抜粋のほか�
 |-------|-------------|
 | [`prompts-discovery`](skills/prompts-discovery/SKILL.md) | 求める振る舞いや困っている挙動に合うプロンプトを、このプラグインの skill から探して提案する |
 
-以下の skill は `disable-model-invocation: true` で、ユーザーが呼び出したときだけ働く。本文は出典のプロンプトを英語のまま載せている。
+以下の skill は `disable-model-invocation: true` で、ユーザーが呼び出したときだけ働く。本文は出典のプロンプトを原文の言語のまま載せている。`report-like-git-commit` は、出典のプロンプトに複数の報告の並べ方を書き足している。
 
 ### Claude Fable 5.2
 
@@ -38,6 +38,7 @@ Anthropic 公式のモデル別プロンプトガイドからの抜粋のほか�
 | Skill | Description | 出典 |
 |-------|-------------|------|
 | [`read-for-inspiration`](skills/read-for-inspiration/SKILL.md) | 方向性を決める前に本やエッセイを読ませ、そこから着想を得させる | [@fabianstelzer](https://x.com/fabianstelzer/status/2121876478304415929) |
+| [`report-like-git-commit`](skills/report-like-git-commit/SKILL.md) | 報告を Git コミットのように端的に書かせ、複数の報告は冒頭に各報告の1行目を並べさせる | [@knshtyk](https://x.com/knshtyk/status/2124768808686727170) |
 
 ## Installation
 
