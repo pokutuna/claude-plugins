@@ -9,7 +9,8 @@ RunPod Pod Creation Script
 Reads config from runpod.toml and runs `runpodctl pod create`.
 With --ssh, automatically waits and connects via SSH after creation.
 
-Requires runpodctl >= 2.1.7 (for --network-volume-id support on the new `pod create` form).
+Requires runpodctl >= 3.1.1. RunPod retired REST API v1 on 2026-11-15, and
+runpodctl 2.x fails on `pod list` with `lookup rest.runpod.io: no such host`.
 
 Usage:
   uv run --script create_pod.py                # Create a pod
@@ -26,10 +27,13 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import time
 import tomllib
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 DEFAULTS = {
@@ -80,6 +84,14 @@ def load_config(config_path: Path) -> dict:
     if missing:
         print(
             f"Error: Missing required fields in {config_path}: {', '.join(missing)}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    if pod.get("stop_after"):
+        print(
+            f"Error: pod.stop_after in {config_path} is no longer supported: "
+            "runpodctl >= 3 has no --stop-after flag. Remove it and stop the pod yourself.",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -143,9 +155,6 @@ def build_create_command(config: dict, env_dict: dict[str, str]) -> list[str]:
     if env_dict:
         cmd += ["--env", json.dumps(env_dict)]
 
-    if pod.get("stop_after"):
-        cmd += ["--stop-after", str(pod["stop_after"])]
-
     return cmd
 
 
@@ -157,6 +166,7 @@ RETRYABLE_ERROR_PATTERNS = (
     "out of stock",
     "out of capacity",
     "no available gpus",
+    "no capacity",
 )
 
 
@@ -235,8 +245,6 @@ def print_pod_summary(config: dict) -> None:
     if pod.get("datacenter_id"):
         print(f"  Datacenter: {pod['datacenter_id']}")
     print(f"  Image: {pod['image']}")
-    if pod.get("stop_after"):
-        print(f"  Stop after: {pod['stop_after']}")
     if volume.get("network_volume_id"):
         print(
             f"  Network Volume: {volume['network_volume_id']} -> {volume.get('volume_path', '/workspace')}"
@@ -244,38 +252,121 @@ def print_pod_summary(config: dict) -> None:
     print()
 
 
-def wait_for_ssh(pod_id: str, timeout: int = 300, interval: int = 5) -> str | None:
-    start = time.time()
-    while time.time() - start < timeout:
+DEFAULT_SSH_KEY = Path.home() / ".runpod" / "ssh" / "RunPod-Key-Go"
+DEFAULT_GRAPHQL_URL = "https://api.runpod.io/graphql"
+
+
+def get_api_credentials() -> tuple[str, str] | None:
+    """Return (api_key, graphql_url) from env or ~/.runpod/config.toml."""
+    key = os.environ.get("RUNPOD_API_KEY")
+    url = None
+    config_path = Path.home() / ".runpod" / "config.toml"
+    if config_path.exists():
+        with open(config_path, "rb") as f:
+            config = tomllib.load(f)
+        key = key or config.get("apikey")
+        url = config.get("apiurl")
+    if not key:
+        return None
+    return key, url or DEFAULT_GRAPHQL_URL
+
+
+def query_ssh_endpoint(pod_id: str) -> tuple[str, int] | None:
+    """Return the public (ip, port) mapped to port 22 from GraphQL pod.runtime.ports."""
+    creds = get_api_credentials()
+    if not creds:
+        return None
+    api_key, url = creds
+    query = (
+        "query($p: String!) { pod(input: {podId: $p}) "
+        "{ runtime { ports { ip privatePort publicPort type isIpPublic } } } }"
+    )
+    req = urllib.request.Request(
+        url,
+        data=json.dumps({"query": query, "variables": {"p": pod_id}}).encode(),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read())
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+        return None
+    runtime = ((data.get("data") or {}).get("pod") or {}).get("runtime") or {}
+    for port in runtime.get("ports") or []:
+        if (
+            port.get("privatePort") == 22
+            and port.get("type") == "tcp"
+            and port.get("isIpPublic") is not False
+            and port.get("ip")
+            and port.get("publicPort")
+        ):
+            return port["ip"], int(port["publicPort"])
+    return None
+
+
+def ssh_banner_ready(host: str, port: int, timeout: float = 5) -> bool:
+    """True when host:port answers with an SSH banner (no key or handshake needed)."""
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            return sock.recv(4).startswith(b"SSH-")
+    except OSError:
+        return False
+
+
+def resolve_ssh_command(pod_id: str) -> list[str] | None:
+    """Return the ssh command for the pod, or None if it is not reachable yet.
+
+    `runpodctl ssh info` (3.1.1) can keep returning `pod not ready: no container
+    reported yet` for a pod that already accepts SSH, because runtimeStatus stays
+    `initializing`. When it has no ssh_command, build one from the GraphQL
+    pod.runtime.ports instead.
+    """
+    info: dict = {}
+    if shutil.which("runpodctl"):
         result = subprocess.run(
             ["runpodctl", "ssh", "info", pod_id],
             capture_output=True,
             text=True,
         )
-        if result.returncode == 0 and '"ssh_command"' in result.stdout:
+        try:
+            parsed = json.loads(result.stdout)
+            if isinstance(parsed, dict):
+                info = parsed
+        except json.JSONDecodeError:
+            pass
+        if result.returncode == 0 and info.get("ssh_command"):
+            return shlex.split(info["ssh_command"])
+
+    key_path = (info.get("ssh_key") or {}).get("path") or str(DEFAULT_SSH_KEY)
+    if not Path(key_path).exists():
+        return None
+    endpoint = query_ssh_endpoint(pod_id)
+    if not endpoint or not ssh_banner_ready(*endpoint):
+        return None
+    host, port = endpoint
+    return ["ssh", "-i", key_path, f"root@{host}", "-p", str(port)]
+
+
+def wait_for_ssh(
+    pod_id: str, timeout: int = 300, interval: int = 5
+) -> list[str] | None:
+    start = time.time()
+    while time.time() - start < timeout:
+        ssh_cmd = resolve_ssh_command(pod_id)
+        if ssh_cmd:
             print()
-            return result.stdout
+            return ssh_cmd
 
         elapsed = int(time.time() - start)
         print(f"  Not ready yet... ({elapsed}s/{timeout}s)", file=sys.stderr)
         time.sleep(interval)
 
     return None
-
-
-def parse_ssh_command(ssh_info: str) -> list[str]:
-    try:
-        data = json.loads(ssh_info)
-        ssh_command = data.get("ssh_command")
-        if ssh_command:
-            return shlex.split(ssh_command)
-    except json.JSONDecodeError:
-        pass
-
-    print(
-        f"Error: Could not parse ssh_command from output:\n{ssh_info}", file=sys.stderr
-    )
-    sys.exit(1)
 
 
 def build_remote_command(config: dict, config_dir: Path) -> str | None:
@@ -290,8 +381,9 @@ def build_remote_command(config: dict, config_dir: Path) -> str | None:
 
     parts: list[str] = []
 
-    # Load RunPod env vars (.bashrc is not sourced for SSH remote commands)
-    parts.append("source /etc/rp_environment 2>/dev/null")
+    # Load RunPod env vars (.bashrc is not sourced for SSH remote commands).
+    # set -a exports them so child processes (the init script) see them too.
+    parts.append("set -a; . /etc/rp_environment 2>/dev/null; set +a")
 
     if script_path:
         full_path = config_dir / script_path
@@ -372,11 +464,6 @@ def main() -> None:
     parser.add_argument("--gpu", help="Override GPU type")
     parser.add_argument("--datacenter", help="Override datacenter ID")
     parser.add_argument(
-        "--stop-after",
-        metavar="VALUE",
-        help="Automatically stop the Pod after the RunPod-supported duration or datetime",
-    )
-    parser.add_argument(
         "--jupyter",
         action="store_true",
         help="Expose the Jupyter HTTP port and print its proxy URL",
@@ -432,8 +519,6 @@ def main() -> None:
         config["pod"]["gpu_type"] = args.gpu
     if args.datacenter:
         config["pod"]["datacenter_id"] = args.datacenter
-    if args.stop_after is not None:
-        config["pod"]["stop_after"] = args.stop_after
 
     if args.jupyter and "8888/http" not in config["pod"]["ports"]:
         config["pod"]["ports"] = [*config["pod"]["ports"], "8888/http"]
@@ -516,13 +601,15 @@ def main() -> None:
 
     print()
     print("Waiting for SSH to become available...")
-    ssh_info = wait_for_ssh(pod_id)
+    ssh_cmd = wait_for_ssh(pod_id)
 
-    if not ssh_info:
-        print(f"Timed out. Try: runpodctl ssh info {pod_id}", file=sys.stderr)
+    if not ssh_cmd:
+        print(
+            f"Timed out. The pod is still running (billing). Try: runpodctl ssh info {pod_id}",
+            file=sys.stderr,
+        )
         sys.exit(1)
 
-    ssh_cmd = parse_ssh_command(ssh_info)
     remote_command = build_remote_command(config, config_dir)
     use_tmux = config.get("init", {}).get("tmux_window", False)
 

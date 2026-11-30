@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["runpod"]
+# dependencies = []
 # ///
 """
 RunPod GPU 在庫・データセンター情報を取得するスクリプト
@@ -40,16 +40,25 @@ import json
 import os
 import sys
 import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
-import runpod
-
-
 RUNPOD_CONFIG_PATH = Path.home() / ".runpod" / "config.toml"
+RUNPOD_API_BASE = "https://api.runpod.io/v2"
 
 # GPU 世代の分類
 GPU_GENERATIONS = {
-    "blackwell": ["B200", "B300", "RTX PRO 6000", "RTX 5090", "RTX 5080"],
+    "blackwell": [
+        "B200",
+        "B300",
+        "RTX PRO 6000",
+        "RTX PRO 4500",
+        "RTX PRO 4000",
+        "RTX 5090",
+        "RTX 5080",
+    ],
     "hopper": ["H100", "H200"],
     "ada": [
         "RTX 4090",
@@ -98,36 +107,66 @@ def get_api_key() -> str:
     return ""
 
 
-def fetch_datacenters() -> list[dict]:
-    """データセンター情報を取得 (GPU 在庫含む)"""
-    query = """
-    query {
-      dataCenters {
-        id
-        name
-        location
-        storageSupport
-        gpuAvailability {
-          gpuTypeId
-          stockStatus
-        }
-      }
-    }
+def api_get(path: str, api_key: str, params: dict | None = None) -> dict:
+    """RunPod API v2 に GET する"""
+    url = f"{RUNPOD_API_BASE}{path}"
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {api_key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        print(f"Error: GET {path} returned {e.code}", file=sys.stderr)
+        print(e.read().decode(), file=sys.stderr)
+        sys.exit(1)
+
+
+def fetch_datacenters(api_key: str) -> list[dict]:
+    """データセンター情報を取得 (GPU 在庫含む)
+
+    GraphQL の dataCenters.gpuAvailability.stockStatus は 2026-11 時点で常に null を返すため、
+    API v2 の catalog (runpodctl 3.x の `datacenter list` と同じ取得元) を使う。
+    在庫が無い GPU は gpuAvailability に含まれない。
     """
-    result = runpod.api.graphql.run_graphql_query(query)
-    return result.get("data", {}).get("dataCenters", [])
+    data = api_get("/catalog/datacenters", api_key, {"include": "GPU_AVAILABILITY"})
+    datacenters = []
+    for dc in data.get("dataCenters", []):
+        datacenters.append(
+            {
+                "id": dc["id"],
+                "name": dc.get("name", dc["id"]),
+                "location": (dc.get("region") or "").replace("_", " ").title(),
+                "storageSupport": bool(dc.get("networkVolumeTypes")),
+                "gpuAvailability": [
+                    {
+                        "gpuTypeId": gpu["id"],
+                        # HIGH/MEDIUM/LOW/NONE -> High/Medium/Low/None
+                        "stockStatus": (gpu.get("availability") or "").capitalize()
+                        or None,
+                    }
+                    for gpu in dc.get("gpuAvailability") or []
+                ],
+            }
+        )
+    return datacenters
 
 
-def fetch_gpu_types() -> dict[str, dict]:
+def fetch_gpu_types(api_key: str) -> dict[str, dict]:
     """GPU タイプ情報を取得 (価格など)"""
-    gpus = runpod.get_gpus()
+    data = api_get("/catalog/gpus", api_key)
     gpu_details = {}
-    for gpu in gpus:
-        try:
-            detail = runpod.get_gpu(gpu["id"])
-            gpu_details[gpu["id"]] = detail
-        except ValueError:
-            pass
+    for gpu in data.get("gpus", []):
+        price = gpu.get("price") or {}
+        community = bool(gpu.get("community"))
+        gpu_details[gpu["id"]] = {
+            "displayName": gpu.get("name", gpu["id"]),
+            "memoryInGb": gpu.get("memory"),
+            "secureCloud": bool(gpu.get("secure")),
+            "communityCloud": community,
+            "securePrice": price.get("secure") or None,
+            "communityPrice": (price.get("community") or None) if community else None,
+        }
     return gpu_details
 
 
@@ -166,8 +205,6 @@ def build_availability_table(
                     "community_cloud": gpu_info.get("communityCloud", False),
                     "secure_price": gpu_info.get("securePrice"),
                     "community_price": gpu_info.get("communityPrice"),
-                    "secure_spot_price": gpu_info.get("secureSpotPrice"),
-                    "community_spot_price": gpu_info.get("communitySpotPrice"),
                 }
             )
     return rows
@@ -316,12 +353,10 @@ def main():
         )
         sys.exit(1)
 
-    runpod.api_key = api_key
-
     # データ取得
     print("Fetching data...", file=sys.stderr)
-    datacenters = fetch_datacenters()
-    gpu_details = fetch_gpu_types()
+    datacenters = fetch_datacenters(api_key)
+    gpu_details = fetch_gpu_types(api_key)
 
     # テーブル構築
     rows = build_availability_table(datacenters, gpu_details)

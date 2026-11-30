@@ -53,15 +53,17 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/skills/stocks/scripts/fetch_gpu_stocks.py 
 
 ## Output Example
 
-```
-Datacenter   Location        GPU                          Mem Gen        Stock Storage    Price
----------------------------------------------------------------------------------------------------------
-EU-CZ-1      Europe          RTX 5090                    32GB blackwell   High       ✓    $0.69
-EU-RO-1      Europe          RTX 5090                    32GB blackwell   High       ✓    $0.69
-US-CA-2      United States   RTX 5090                    32GB blackwell   High       ✓    $0.69
-US-NC-1      United States   RTX 5090                    32GB blackwell   High       ✓    $0.69
+The last column, Price, is the hourly rate in USD. It is left out below because Claude Code replaces a dollar sign followed by a digit in SKILL.md with a skill argument.
 
-Found 4 options across 4 datacenters, 1 GPU types
+```
+Datacenter   Location        GPU                          Mem Gen        Stock Storage
+------------------------------------------------------------------------------------
+EU-RO-1      Europe          L4                          24GB ampere       Low       ✓
+EUR-IS-1     Europe          L4                          24GB ampere       Low       ✓
+EUR-IS-1     Europe          RTX 5090                    32GB blackwell    Low       ✓
+US-MO-2      North America   L4                          24GB ampere       Low       ✓
+
+Found 4 options across 3 datacenters, 2 GPU types
 ```
 
 ## Filter Options
@@ -81,7 +83,7 @@ Found 4 options across 4 datacenters, 1 GPU types
 
 | Generation | GPUs |
 |------------|------|
-| blackwell | B200, B300, RTX PRO 6000, RTX 5090, RTX 5080 |
+| blackwell | B200, B300, RTX PRO 6000, RTX PRO 4500, RTX PRO 4000, RTX 5090, RTX 5080 |
 | hopper | H100, H200 |
 | ada | RTX 4090, RTX 4080, L40, L40S, RTX 6000 Ada, etc. |
 | ampere | A100, A40, RTX 3090, RTX A6000, L4 |
@@ -112,8 +114,9 @@ uv run --script ${CLAUDE_PLUGIN_ROOT}/skills/stocks/scripts/fetch_gpu_stocks.py 
 
 ## Important Notes
 
-- **`stockStatus` is unreliable**: API often returns "High" regardless of actual availability
+- Stock levels come from the RunPod API v2 catalog (`GET /v2/catalog/datacenters?include=GPU_AVAILABILITY`, the same source as `runpodctl datacenter list`). GPUs with no stock in a datacenter are not listed at all
+- **Stock levels may not match actual availability**: a pod create can still fail on a listed GPU
 - Always verify actual availability on [RunPod Web UI](https://www.runpod.io/console/gpu-cloud)
-- Prices shown are Community Cloud (falls back to Secure Cloud if unavailable)
+- Prices shown are Community Cloud (falls back to Secure Cloud when the GPU has no Community Cloud)
 
 **User communication**: When returning results, inform users that stockStatus is from the API and may not reflect actual availability. Recommend checking the Web UI for real-time status.
