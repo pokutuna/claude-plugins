@@ -1,6 +1,6 @@
 {
   "name": "runpod",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "RunPod GPU cloud management plugin for Claude Code.",
   "author": {
     "name": "pokutuna"

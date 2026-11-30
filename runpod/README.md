@@ -48,7 +48,7 @@ Create RunPod GPU pod instances from a `runpod.toml` config file.
 
 - Config-driven pod creation (`runpod.toml`)
 - RunPod Secret support (`{{ RUNPOD_SECRET_XXX }}`)
-- SSH auto-connect with init script and tmux session
+- SSH auto-connect with init script, in a new tmux window or herdr tab
 - CLI overrides for GPU, datacenter, pod name
 - Optional Jupyter proxy URL output with `--jupyter`
 - `--dry-run` to preview commands

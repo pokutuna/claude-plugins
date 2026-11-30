@@ -30,6 +30,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 import urllib.error
@@ -449,6 +450,58 @@ def ssh_in_tmux_window(ssh_cmd: list[str], remote_command: str | None) -> None:
     print(f"Attach with: tmux select-window -t {window_id}")
 
 
+def in_herdr() -> bool:
+    """True inside a herdr-managed pane.
+
+    Checked before tmux because herdr is the inner multiplexer when both are used.
+    """
+    return os.environ.get("HERDR_ENV") == "1" and shutil.which("herdr") is not None
+
+
+def ssh_in_herdr_tab(ssh_cmd: list[str], remote_command: str | None) -> None:
+    """Open a new tab in the current herdr workspace running SSH and report its id.
+
+    `herdr pane run` types the command into the tab's shell, and macOS rejects
+    a line longer than the terminal's input limit; the remote command embeds the
+    whole init script. So the SSH command goes into a temporary script that
+    deletes itself on start, and only `sh <script>` is typed. The tab's shell
+    stays open after SSH exits.
+    """
+    args = build_ssh_args(ssh_cmd, remote_command)
+    fd, script = tempfile.mkstemp(prefix="runpod-ssh-", suffix=".sh")
+    with os.fdopen(fd, "w") as f:
+        f.write(f'rm -f -- "$0"\n{shlex.join(args)}\n')
+
+    create_args = ["herdr", "tab", "create", "--cwd", os.getcwd(), "--focus"]
+    if workspace := os.environ.get("HERDR_WORKSPACE_ID"):
+        create_args += ["--workspace", workspace]
+    created = subprocess.run(create_args, capture_output=True, text=True)
+    tab_id = pane_id = None
+    if created.returncode == 0:
+        result = json.loads(created.stdout).get("result", {})
+        tab_id = result.get("tab", {}).get("tab_id")
+        pane_id = result.get("root_pane", {}).get("pane_id")
+    error = created.stderr.strip() or created.stdout.strip()
+    if pane_id:
+        run = subprocess.run(
+            ["herdr", "pane", "run", pane_id, f"sh {shlex.quote(script)}"],
+            capture_output=True,
+            text=True,
+        )
+        if run.returncode == 0:
+            print(f"Opened SSH connection in herdr tab {tab_id} (pane {pane_id}).")
+            print(f"Focus with: herdr tab focus {tab_id}")
+            return
+        error = run.stderr.strip()
+
+    Path(script).unlink(missing_ok=True)
+    print(
+        f"Warning: Failed to open herdr tab: {error}\nFalling back to direct SSH.",
+        file=sys.stderr,
+    )
+    os.execvp(args[0], args)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Create a RunPod pod from runpod.toml")
     parser.add_argument(
@@ -618,7 +671,9 @@ def main() -> None:
         print(f"Reconnect: {shlex.join(reconnect_args)}")
         print()
 
-    if use_tmux:
+    if use_tmux and in_herdr():
+        ssh_in_herdr_tab(ssh_cmd, remote_command)
+    elif use_tmux:
         ssh_in_tmux_window(ssh_cmd, remote_command)
     else:
         exec_args = build_ssh_args(ssh_cmd, remote_command)

@@ -48,6 +48,7 @@ secure_cloud = true
 # commands = ["cd /workspace/my-project", "./scripts/hello.sh"]
 
 # Optional: Open SSH in a new local tmux window (default: false)
+# Inside herdr, it opens a new tab in the current workspace instead
 tmux_window = true
 
 [env]
