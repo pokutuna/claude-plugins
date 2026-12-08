@@ -1,6 +1,6 @@
 {
   "name": "prompts",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "定型プロンプトを skill として呼び出す置き場",
   "author": {
     "name": "pokutuna"

@@ -9,7 +9,7 @@ Anthropic 公式のモデル別プロンプトガイドからの抜粋のほか�
 |-------|-------------|
 | [`prompts-discovery`](skills/prompts-discovery/SKILL.md) | 求める振る舞いや困っている挙動に合うプロンプトを、このプラグインの skill から探して提案する |
 
-以下の skill は `disable-model-invocation: true` で、ユーザーが呼び出したときだけ働く。本文は出典のプロンプトを原文の言語のまま載せている。`report-like-git-commit` は、出典のプロンプトに複数の報告の並べ方を書き足している。
+以下の skill は `disable-model-invocation: true` で、ユーザーが呼び出したときだけ働く。本文は出典のプロンプトを原文の言語のまま載せている。`report-like-git-commit` は、出典のプロンプトに複数の報告の並べ方を書き足している。`find-implicit-state-machines` は、見つけた状態機械の報告の仕方と、明示的にすべきかの判断を書き足している。
 
 ### Claude Fable 5.2
 
@@ -39,6 +39,8 @@ Anthropic 公式のモデル別プロンプトガイドからの抜粋のほか�
 |-------|-------------|------|
 | [`read-for-inspiration`](skills/read-for-inspiration/SKILL.md) | 方向性を決める前に本やエッセイを読ませ、そこから着想を得させる | [@fabianstelzer](https://x.com/fabianstelzer/status/2121876478304415929) |
 | [`report-like-git-commit`](skills/report-like-git-commit/SKILL.md) | 報告を Git コミットのように端的に書かせ、複数の報告は冒頭に各報告の1行目を並べさせる | [@knshtyk](https://x.com/knshtyk/status/2124768808686727170) |
+| [`review-whole-project`](skills/review-whole-project/SKILL.md) | プロジェクト全体を点検させ、確信のある問題は直させ、残りは一覧させる | [@alexalbert__](https://x.com/alexalbert__/status/2119884951550386671) |
+| [`find-implicit-state-machines`](skills/find-implicit-state-machines/SKILL.md) | 暗黙の状態機械をアプリ全体から洗い出させ、到達できる矛盾した状態と、明示的にすべきかを報告させる。コードは直さない | [@steveruizok](https://x.com/steveruizok/status/2116552016218710389) |
 
 ## Installation
 
