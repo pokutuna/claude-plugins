@@ -45,6 +45,12 @@ const filterAtom = atom(
   { plugin: "toggle-plugins", key: "filter" } as const,
   "",
 );
+// The key of the element that holds the pane's focus ring, null for none or
+// one of the engine's own; Esc reads it to tell the filter field apart.
+const focusAtom = atom(
+  { plugin: "toggle-plugins", key: "focus" } as const,
+  null as string | null,
+);
 const messageAtom = atom(
   { plugin: "toggle-plugins", key: "message" } as const,
   null as string | null,
@@ -747,6 +753,7 @@ export const register: Register = (on) => {
       await update($, failureAtom, () => null);
       await update($, reviewingAtom, () => false);
       await update($, closeWarnedAtom, () => false);
+      await update($, focusAtom, () => null);
       await refresh($);
       await $.ui.open(OPEN);
 
@@ -755,6 +762,28 @@ export const register: Register = (on) => {
       return { text: `toggle: ${String(error)}` };
     }
   });
+
+  on("ui.focus", { component: "Pane", requestId: PANE }, async ($, e, next) => {
+    const result = await next(e);
+    if (result.deny === undefined)
+      await update($, focusAtom, () => e.element ?? null);
+
+    return result;
+  });
+
+  // Esc in the filter field with text in it empties the field and keeps the
+  // pane open; in an empty field it goes on to close the pane as elsewhere.
+  on(
+    "ui.key",
+    { component: "Pane", requestId: PANE, key: "escape" },
+    async ($, e, next) => {
+      if ((await read($, focusAtom)) !== "filter") return next(e);
+      if ((await read($, filterAtom)) === "") return next(e);
+      await update($, filterAtom, () => "");
+
+      return {};
+    },
+  );
 
   // Esc with unsaved changes: in the review, back to the list; else warn once,
   // and the next Esc discards them and closes.
@@ -778,7 +807,7 @@ export const register: Register = (on) => {
         $,
         messageAtom,
         () =>
-          `${pending.length} unsaved change(s). Esc again discards them; s saves.`,
+          `${pending.length} unsaved change(s). Esc again discards them.`,
       );
 
       return KEEP_OPEN;
@@ -898,7 +927,6 @@ export const register: Register = (on) => {
             ) : (
               <Button
                 key="confirm"
-                hotkey="s"
                 label="Save"
                 variant="primary"
                 autoFocus
@@ -907,7 +935,6 @@ export const register: Register = (on) => {
             )}
             <Button
               key="back"
-              hotkey="b"
               label="Back"
               onPress={() => update($, reviewingAtom, () => false)}
             />
@@ -927,34 +954,60 @@ export const register: Register = (on) => {
     const count = (shownRows: unknown[], all: unknown[]) =>
       query === "" ? `${all.length}` : `${shownRows.length}/${all.length}`;
 
-    const header = (
+    // What holds whatever the tab (the files, the marks, the buttons, the
+    // filter) comes first; the tabs follow, and below them only what they
+    // switch: the skill marks, the column names and the rows. Only the rows
+    // scroll; the rest stays put.
+    const tabs = (
+      <Box flexDirection="row" gap={1}>
+        <Button
+          key="tab-plugins"
+          hotkey="1"
+          label={`Plugins (${count(plugins, snapshot.plugins)})`}
+          variant={tab === "plugins" ? "primary" : "secondary"}
+          onPress={() => update($, tabAtom, () => "plugins")}
+        />
+        <Button
+          key="tab-skills"
+          hotkey="2"
+          label={`Skills (${count(skills, snapshot.skills)})`}
+          variant={tab === "skills" ? "primary" : "secondary"}
+          onPress={() => update($, tabAtom, () => "skills")}
+        />
+      </Box>
+    );
+
+    // The border marks it as a field to type in; drawn bare, it read as one
+    // more line of text.
+    const filterField = (
+      <Box borderStyle="round" borderDimColor paddingX={1}>
+        <Input
+          key="filter"
+          label="filter"
+          placeholder="type a name to filter the rows"
+          value={filter}
+          submitLabel="filter"
+          onInput={(value) => update($, filterAtom, () => value)}
+          onSubmit={(value) => update($, filterAtom, () => value)}
+        />
+      </Box>
+    );
+
+    const legend = (
+      <Text wrap="truncate-end">
+        <Text color="success">[+]</Text> on <Text color="error">[-]</Text> off{" "}
+        <Text dimColor>[ ]</Text> inherit <Text color="warning">*</Text> unsaved
+      </Text>
+    );
+    const skillLegend = (
+      <Text wrap="truncate-end">
+        <Text color="warning">[n]</Text> name-only{" "}
+        <Text color="warning">[u]</Text> user-invocable-only
+      </Text>
+    );
+
+    const common = (
       <Box flexDirection="column">
-        <Box flexDirection="row" gap={1}>
-          <Button
-            key="tab-plugins"
-            hotkey="1"
-            label={`Plugins (${count(plugins, snapshot.plugins)})`}
-            variant={tab === "plugins" ? "primary" : "secondary"}
-            onPress={() => update($, tabAtom, () => "plugins")}
-          />
-          <Button
-            key="tab-skills"
-            hotkey="2"
-            label={`Skills (${count(skills, snapshot.skills)})`}
-            variant={tab === "skills" ? "primary" : "secondary"}
-            onPress={() => update($, tabAtom, () => "skills")}
-          />
-          <Button
-            key="refresh"
-            hotkey="r"
-            label="Refresh"
-            onPress={async () => {
-              await update($, messageAtom, () => null);
-              await update($, failureAtom, () => null);
-              await refresh($);
-            }}
-          />
-        </Box>
         <Text dimColor wrap="truncate-start">
           {snapshot.cwd}
         </Text>
@@ -973,62 +1026,53 @@ export const register: Register = (on) => {
             {w}
           </Text>
         ))}
-        <Text wrap="truncate-end">
-          <Text color="success">[+]</Text> on <Text color="error">[-]</Text> off{" "}
-          <Text dimColor>[ ]</Text> inherit <Text color="warning">*</Text>{" "}
-          unsaved
-          {tab === "skills" && (
-            <Text>
-              {"  "}
-              <Text color="warning">[n]</Text> name-only{" "}
-              <Text color="warning">[u]</Text> user-invocable-only
-            </Text>
-          )}
-        </Text>
-        {/* The two buttons are always drawn, dim and doing nothing while
-            nothing is staged. When a press redraws the pane, the focus stays
-            at the same position in the focus order, not on the same element.
-            Buttons that appeared above the rows on the first staged change
-            would move the focus from the pressed cell to another layer's. */}
-        <Box flexDirection="row" gap={1}>
-          {pending.length > 0 && (
-            <Text color="warning" bold>
-              {pending.length} unsaved
-            </Text>
-          )}
+        {legend}
+        {/* Refresh at one end and the save buttons at the other, so a
+            press meant to read the files again does not drop the changes.
+            The save buttons are always drawn, dim and doing nothing while
+            nothing is staged: a press redraws the pane and the focus stays at
+            the same position in the focus order, so buttons that appeared
+            would move it off the pressed element. */}
+        <Box flexDirection="row" justifyContent="space-between">
           <Button
-            key="save"
-            hotkey="s"
-            label="Review & save"
-            variant={pending.length > 0 ? "primary" : "secondary"}
-            dimColor={pending.length === 0}
+            key="refresh"
+            label="Refresh"
             onPress={async () => {
-              if (pending.length === 0) return;
-              await update($, reviewingAtom, () => true);
-              await update($, closeWarnedAtom, () => false);
+              await update($, messageAtom, () => null);
+              await update($, failureAtom, () => null);
+              await refresh($);
             }}
           />
-          <Button
-            key="undo"
-            hotkey="u"
-            label="Undo all"
-            dimColor={pending.length === 0}
-            onPress={async () => {
-              if (pending.length === 0) return;
-              await discard($, `Discarded ${pending.length} change(s).`);
-            }}
-          />
+          <Box flexDirection="row" gap={1}>
+            {pending.length > 0 && (
+              <Text color="warning" bold>
+                {pending.length} unsaved
+              </Text>
+            )}
+            <Button
+              key="save"
+              label="Review & save"
+              variant={pending.length > 0 ? "primary" : "secondary"}
+              dimColor={pending.length === 0}
+              onPress={async () => {
+                if (pending.length === 0) return;
+                await update($, reviewingAtom, () => true);
+                await update($, closeWarnedAtom, () => false);
+              }}
+            />
+            <Button
+              key="undo"
+              label="Undo all"
+              dimColor={pending.length === 0}
+              onPress={async () => {
+                if (pending.length === 0) return;
+                await discard($, `Discarded ${pending.length} change(s).`);
+              }}
+            />
+          </Box>
         </Box>
         {messageLine}
-        <Input
-          key="filter"
-          label="filter"
-          placeholder="name"
-          value={filter}
-          submitLabel="filter"
-          onInput={(value) => update($, filterAtom, () => value)}
-          onSubmit={(value) => update($, filterAtom, () => value)}
-        />
+        {filterField}
       </Box>
     );
 
@@ -1230,31 +1274,34 @@ export const register: Register = (on) => {
 
       return (
         <Box flexDirection="column">
-          {header}
+          {common}
+          {tabs}
           {aboveNote(plugins)}
           {columns("plugin", width, PLUGIN_WORD_WIDTH)}
-          {noMatch(plugins, snapshot.plugins)}
-          {plugins.map((p) =>
-            row({
-              key: `p:${p.id}`,
-              name: p.id,
-              width,
-              section: "enabledPlugins",
-              file: p,
-              mark: pluginMark,
-              word: pluginWord,
-              wordWidth: PLUGIN_WORD_WIDTH,
-              isOff: (v) => v !== true,
-              fallback: null,
-              next: nextPluginValue,
-              // Installed for this project alone: a user value would reach no
-              // other project, so the user cell is not offered.
-              isPointless: (layer) =>
-                layer === "user" &&
-                p.installed === "project" &&
-                p.user === null,
-            }),
-          )}
+          <Box flexDirection="column" overflowY="scroll">
+            {noMatch(plugins, snapshot.plugins)}
+            {plugins.map((p) =>
+              row({
+                key: `p:${p.id}`,
+                name: p.id,
+                width,
+                section: "enabledPlugins",
+                file: p,
+                mark: pluginMark,
+                word: pluginWord,
+                wordWidth: PLUGIN_WORD_WIDTH,
+                isOff: (v) => v !== true,
+                fallback: null,
+                next: nextPluginValue,
+                // Installed for this project alone: a user value would reach no
+                // other project, so the user cell is not offered.
+                isPointless: (layer) =>
+                  layer === "user" &&
+                  p.installed === "project" &&
+                  p.user === null,
+              }),
+            )}
+          </Box>
         </Box>
       );
     }
@@ -1268,26 +1315,30 @@ export const register: Register = (on) => {
 
     return (
       <Box flexDirection="column">
-        {header}
+        {common}
+        {tabs}
+        {skillLegend}
         {aboveNote(skills)}
         {columns("skill", width, SKILL_WORD_WIDTH)}
-        {noMatch(skills, snapshot.skills)}
-        {skills.map((s) =>
-          row({
-            key: `s:${s.name}`,
-            name: s.name,
-            width,
-            section: "skillOverrides",
-            file: s,
-            mark: skillMark,
-            word: skillWord,
-            wordWidth: SKILL_WORD_WIDTH,
-            isOff: (v) => v === "off",
-            fallback: "on",
-            next: (_, current) => nextSkillValue(current),
-            tag: s.origin === "project" ? PROJECT_TAG : undefined,
-          }),
-        )}
+        <Box flexDirection="column" overflowY="scroll">
+          {noMatch(skills, snapshot.skills)}
+          {skills.map((s) =>
+            row({
+              key: `s:${s.name}`,
+              name: s.name,
+              width,
+              section: "skillOverrides",
+              file: s,
+              mark: skillMark,
+              word: skillWord,
+              wordWidth: SKILL_WORD_WIDTH,
+              isOff: (v) => v === "off",
+              fallback: "on",
+              next: (_, current) => nextSkillValue(current),
+              tag: s.origin === "project" ? PROJECT_TAG : undefined,
+            }),
+          )}
+        </Box>
       </Box>
     );
   });

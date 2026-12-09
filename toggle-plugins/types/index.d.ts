@@ -88,6 +88,8 @@ declare module "claude-code" {
       tab: Tab;
       /** The text the rows of both tabs are filtered by; empty shows all. */
       filter: string;
+      /** The key of the element holding the pane's focus ring, else null. */
+      focus: string | null;
       /** The last change, shown at the top of the pane. */
       message: string | null;
       /** What the last save could not do, shown in the error color. */

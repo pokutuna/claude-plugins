@@ -35,20 +35,26 @@ claude plugin install toggle-plugins@pokutuna-plugins --scope user
 ```
 
 ```
-[Plugins (12)] [Skills (30)] [Refresh]
 /Users/me/src/repo
 user    ~/.claude/settings.json  (all projects)
 project .claude/settings.json
 local   .claude/settings.local.json
 [+] on [-] off [ ] inherit * unsaved
-2 unsaved [Review & save] [Undo all]
-filter: _
+[Refresh]        2 unsaved [Review & save] [Undo all]
+╭──────────────────────────────────────────╮
+│ filter: type a name to filter the rows   │
+╰──────────────────────────────────────────╯
+[Plugins (12)] [Skills (30)]
     plugin                         user project local
 on  runpod@pokutuna-plugins        [-]  [+]     [ ]
 off difit@pokutuna-plugins         [+]  [ ]     [-]*
 ```
 
-Type in the `filter` field below the header to show only the rows whose name holds that text (case ignored). The filter applies to both tabs and stays when you switch between them; each tab then counts the rows it shows out of all (`Plugins (1/12)`). Empty the field to see every row again. Staged changes on rows the filter hides are kept and saved with the rest.
+Everything above the tabs is the same on both tabs; the tabs switch only what is below them (the column names, the rows, and on the Skills tab the `[n]` `[u]` marks). Only the rows scroll, on the terminal; elsewhere the whole pane does.
+
+`Refresh` reads the settings files again (this is not `/reload-plugins`). `Review & save` shows the staged changes and asks to save them; `Undo all` drops every staged change. These buttons have no keys of their own, so a key typed with the focus outside the filter field never drops your changes.
+
+Type in the `filter` field above the tabs to show only the rows whose name holds that text (case ignored). The filter applies to both tabs and stays when you switch between them; each tab then counts the rows it shows out of all (`Plugins (1/12)`). Empty the field, or press Esc in it, to see every row again. Staged changes on rows the filter hides are kept and saved with the rest.
 
 The word on the left is the value in effect. The cell that decides it is drawn in color; a cell a higher layer overrides is dim, and so is the whole row of something that is off.
 
@@ -67,10 +73,7 @@ The word on the left (`on`, `off`, and for skills `name` or `user` for `name-onl
 | --- | --- |
 | Tab / arrows, Enter | move between cells and the filter field, press a cell |
 | `1` / `2` | Plugins / Skills tab |
-| `r` | Refresh: read the settings files again (this is not `/reload-plugins`) |
-| `s` | review the staged changes; `s` again saves them |
-| `u` | drop every staged change |
-| Esc | in the review, back to the list; with changes staged, warn once, then drop them and close; while Claude is saving them, close the pane at once and keep them |
+| Esc | in the filter field with text in it, empty the field; in the review, back to the list; with changes staged, warn once, then drop them and close; while Claude is saving them, close the pane at once and keep them |
 
 Pressing a cell cycles its value:
 
