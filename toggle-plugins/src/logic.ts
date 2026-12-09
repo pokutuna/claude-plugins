@@ -53,7 +53,7 @@ export function shown(value: CellValue): string {
 // The order of the keys is kept, and a new key goes last in its section. A
 // file whose printing would change more than spacing is refused.
 //
-// Where the built-in sec-default plugin is seated (Team and Enterprise plans,
+// Where the built-in sec-default plugin is active (Team and Enterprise plans,
 // machines with managed settings) a mod may not write a Claude Code settings
 // file. The write is refused before anything is written, and Claude is asked
 // to save the changes instead: checkFile vets each file, saveRequest is the

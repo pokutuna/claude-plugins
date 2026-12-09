@@ -42,10 +42,13 @@ project .claude/settings.json
 local   .claude/settings.local.json
 [+] on [-] off [ ] inherit * unsaved
 2 unsaved [Review & save] [Undo all]
+filter: _
     plugin                         user project local
 on  runpod@pokutuna-plugins        [-]  [+]     [ ]
 off difit@pokutuna-plugins         [+]  [ ]     [-]*
 ```
+
+Type in the `filter` field below the header to show only the rows whose name holds that text (case ignored). The filter applies to both tabs and stays when you switch between them; each tab then counts the rows it shows out of all (`Plugins (1/12)`). Empty the field to see every row again. Staged changes on rows the filter hides are kept and saved with the rest.
 
 The word on the left is the value in effect. The cell that decides it is drawn in color; a cell a higher layer overrides is dim, and so is the whole row of something that is off.
 
@@ -62,12 +65,12 @@ The word on the left (`on`, `off`, and for skills `name` or `user` for `name-onl
 
 | Key | Action |
 | --- | --- |
-| Tab / arrows, Enter | move between cells, press one |
+| Tab / arrows, Enter | move between cells and the filter field, press a cell |
 | `1` / `2` | Plugins / Skills tab |
 | `r` | Refresh: read the settings files again (this is not `/reload-plugins`) |
 | `s` | review the staged changes; `s` again saves them |
 | `u` | drop every staged change |
-| Esc | in the review, back to the list; with changes staged, warn once, then drop them and close |
+| Esc | in the review, back to the list; with changes staged, warn once, then drop them and close; while Claude is saving them, close the pane at once and keep them |
 
 Pressing a cell cycles its value:
 
@@ -108,7 +111,7 @@ The mod API has no rename, so the write is not atomic. If Claude Code dies in th
 On a Team or Enterprise plan, or on a machine with managed settings, Claude Code's built-in policy plugin does not let a mod write its settings files. The write is refused before anything is written (Claude Code 2.1.326), and the pane asks Claude to save the changes instead:
 
 1. Checks 1-3 run on each file first. If one fails, nothing is sent.
-2. The pane sends Claude a prompt that lists each file and each key with its current value and its new value. The prompt starts a turn of its own once the session is idle. The review says `Waiting for Claude to save...` until that turn ends.
+2. The pane sends Claude a prompt that lists each file and each key with its current value and its new value. The prompt starts a turn of its own once the session is idle. The review says `Waiting for Claude to save...` until that turn ends. While it waits, one Esc closes the pane and keeps the changes staged; step 3 still runs when the turn ends. Press Esc only once: with the pane closed, Esc goes to the prompt, where it stops Claude's turn.
 3. When the turn ends, the pane reads the files again. Changes that are now in the files are saved: the pane says how many and runs the reloads. Changes that are not, for example because you interrupted the turn, stay staged; press Save to ask again.
 
 Checks 4 and 5 do not apply to this path: Claude edits the files itself, and the pane checks only the staged keys. If Claude Code lets mods write settings files again, the pane writes them directly as before.

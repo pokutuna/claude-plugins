@@ -39,6 +39,12 @@ const tabAtom = atom(
   { plugin: "toggle-plugins", key: "tab" } as const,
   "plugins" as Tab,
 );
+// The text the rows are filtered by; one for both tabs, so it stays when the
+// tab changes.
+const filterAtom = atom(
+  { plugin: "toggle-plugins", key: "filter" } as const,
+  "",
+);
 const messageAtom = atom(
   { plugin: "toggle-plugins", key: "message" } as const,
   null as string | null,
@@ -752,10 +758,15 @@ export const register: Register = (on) => {
 
   // Esc with unsaved changes: in the review, back to the list; else warn once,
   // and the next Esc discards them and closes.
+  // While Claude is saving them, the first Esc closes the pane and keeps them,
+  // so the end of Claude's turn still checks the files and reloads. Going
+  // through the steps above would take three Esc presses, and once the prompt
+  // holds the keyboard, an Esc there stops Claude's turn.
   on("ui.close", async ($, e, next) => {
     if (e.id !== PANE || e.origin.kind !== "person") return next(e);
     const pending = await read($, pendingAtom);
     if (pending.length === 0) return next(e);
+    if ((await read($, awaitingAtom)) !== null) return next(e);
     if (await read($, reviewingAtom)) {
       await update($, reviewingAtom, () => false);
 
@@ -811,7 +822,7 @@ export const register: Register = (on) => {
   });
 
   on("ui.render", { component: "Pane", requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button } = $.ui.resolve(e);
+    const { Box, Text, Button, Input } = $.ui.resolve(e);
     const snapshot = await read($, snapshotAtom);
     const tab = await read($, tabAtom);
     const message = await read($, messageAtom);
@@ -819,12 +830,14 @@ export const register: Register = (on) => {
     const pending = await read($, pendingAtom);
     const isReviewing = (await read($, reviewingAtom)) && pending.length > 0;
     const awaiting = await read($, awaitingAtom);
+    const filter = await read($, filterAtom);
 
     if (snapshot === null) return <Text dimColor>Loading...</Text>;
 
     const home = (await $.env.get("HOME")) ?? "";
 
-    // `isFaint` draws a set value without its color: a layer that lost.
+    // `isFaint` draws a set value without its color: a layer whose value a
+    // higher layer overrides.
     const markText = (m: Mark, bold = false, isFaint = false) =>
       m.color && !isFaint ? (
         <Text color={m.color} bold={bold}>
@@ -904,20 +917,30 @@ export const register: Register = (on) => {
       );
     }
 
+    // Rows whose name holds the filter text, case ignored.
+    const query = filter.trim().toLowerCase();
+    const matches = (name: string) =>
+      query === "" || name.toLowerCase().includes(query);
+    const plugins = snapshot.plugins.filter((p) => matches(p.id));
+    const skills = snapshot.skills.filter((s) => matches(s.name));
+    // The tab's count: shown of all while a filter is set.
+    const count = (shownRows: unknown[], all: unknown[]) =>
+      query === "" ? `${all.length}` : `${shownRows.length}/${all.length}`;
+
     const header = (
       <Box flexDirection="column">
         <Box flexDirection="row" gap={1}>
           <Button
             key="tab-plugins"
             hotkey="1"
-            label={`Plugins (${snapshot.plugins.length})`}
+            label={`Plugins (${count(plugins, snapshot.plugins)})`}
             variant={tab === "plugins" ? "primary" : "secondary"}
             onPress={() => update($, tabAtom, () => "plugins")}
           />
           <Button
             key="tab-skills"
             hotkey="2"
-            label={`Skills (${snapshot.skills.length})`}
+            label={`Skills (${count(skills, snapshot.skills)})`}
             variant={tab === "skills" ? "primary" : "secondary"}
             onPress={() => update($, tabAtom, () => "skills")}
           />
@@ -962,38 +985,57 @@ export const register: Register = (on) => {
             </Text>
           )}
         </Text>
-        {/* Always one line, blank with nothing staged, so the rows below
-            stay put when the first change is pressed. */}
-        {pending.length === 0 ? (
-          <Text> </Text>
-        ) : (
-          <Box flexDirection="row" gap={1}>
+        {/* The two buttons are always drawn, dim and doing nothing while
+            nothing is staged. When a press redraws the pane, the focus stays
+            at the same position in the focus order, not on the same element.
+            Buttons that appeared above the rows on the first staged change
+            would move the focus from the pressed cell to another layer's. */}
+        <Box flexDirection="row" gap={1}>
+          {pending.length > 0 && (
             <Text color="warning" bold>
               {pending.length} unsaved
             </Text>
-            <Button
-              key="save"
-              hotkey="s"
-              label="Review & save"
-              variant="primary"
-              onPress={async () => {
-                await update($, reviewingAtom, () => true);
-                await update($, closeWarnedAtom, () => false);
-              }}
-            />
-            <Button
-              key="undo"
-              hotkey="u"
-              label="Undo all"
-              onPress={() =>
-                discard($, `Discarded ${pending.length} change(s).`)
-              }
-            />
-          </Box>
-        )}
+          )}
+          <Button
+            key="save"
+            hotkey="s"
+            label="Review & save"
+            variant={pending.length > 0 ? "primary" : "secondary"}
+            dimColor={pending.length === 0}
+            onPress={async () => {
+              if (pending.length === 0) return;
+              await update($, reviewingAtom, () => true);
+              await update($, closeWarnedAtom, () => false);
+            }}
+          />
+          <Button
+            key="undo"
+            hotkey="u"
+            label="Undo all"
+            dimColor={pending.length === 0}
+            onPress={async () => {
+              if (pending.length === 0) return;
+              await discard($, `Discarded ${pending.length} change(s).`);
+            }}
+          />
+        </Box>
         {messageLine}
+        <Input
+          key="filter"
+          label="filter"
+          placeholder="name"
+          value={filter}
+          submitLabel="filter"
+          onInput={(value) => update($, filterAtom, () => value)}
+          onSubmit={(value) => update($, filterAtom, () => value)}
+        />
       </Box>
     );
+
+    // Said in place of the rows when the filter leaves none.
+    const noMatch = (rows: unknown[], all: unknown[]) =>
+      rows.length === 0 &&
+      all.length > 0 && <Text dimColor>No name holds "{filter.trim()}".</Text>;
 
     const fit = (name: string, width: number) => {
       if (width <= 0) return "";
@@ -1003,7 +1045,8 @@ export const register: Register = (on) => {
         : name.padEnd(width);
     };
 
-    // The name column takes what the mark and the three buttons leave.
+    // The name column takes what the word on the left and the three layer
+    // cells leave.
     // Each layer's cell is as wide as its name ("project"), so the header reads
     // in full above a 3-cell mark.
     const nameWidth = (names: string[], word: number) => {
@@ -1188,9 +1231,10 @@ export const register: Register = (on) => {
       return (
         <Box flexDirection="column">
           {header}
-          {aboveNote(snapshot.plugins)}
+          {aboveNote(plugins)}
           {columns("plugin", width, PLUGIN_WORD_WIDTH)}
-          {snapshot.plugins.map((p) =>
+          {noMatch(plugins, snapshot.plugins)}
+          {plugins.map((p) =>
             row({
               key: `p:${p.id}`,
               name: p.id,
@@ -1225,9 +1269,10 @@ export const register: Register = (on) => {
     return (
       <Box flexDirection="column">
         {header}
-        {aboveNote(snapshot.skills)}
+        {aboveNote(skills)}
         {columns("skill", width, SKILL_WORD_WIDTH)}
-        {snapshot.skills.map((s) =>
+        {noMatch(skills, snapshot.skills)}
+        {skills.map((s) =>
           row({
             key: `s:${s.name}`,
             name: s.name,

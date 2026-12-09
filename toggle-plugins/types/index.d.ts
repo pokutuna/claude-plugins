@@ -22,7 +22,10 @@ export type PluginRow = {
   local: boolean | null;
   /** Layers holding a value the pane cannot show or cycle; their cells are not offered. */
   odd: Layer[];
-  /** What `--settings` or managed settings set, which wins over every layer. */
+  /**
+   * What `--settings`, managed settings, or the repository root's
+   * settings.local.json set, which wins over every layer.
+   */
   above: boolean | null;
 };
 
@@ -40,7 +43,10 @@ export type SkillRow = {
   local: SkillMode | null;
   /** Layers holding a value the pane cannot show or cycle; their cells are not offered. */
   odd: Layer[];
-  /** What `--settings` or managed settings set, which wins over every layer. */
+  /**
+   * What `--settings`, managed settings, or the repository root's
+   * settings.local.json set, which wins over every layer.
+   */
   above: SkillMode | null;
 };
 
@@ -80,6 +86,8 @@ declare module "claude-code" {
   interface PluginState {
     "toggle-plugins": {
       tab: Tab;
+      /** The text the rows of both tabs are filtered by; empty shows all. */
+      filter: string;
       /** The last change, shown at the top of the pane. */
       message: string | null;
       /** What the last save could not do, shown in the error color. */

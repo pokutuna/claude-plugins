@@ -237,9 +237,46 @@ test("a press stages a change; only Save writes, and only that key", async ($, o
         text: '{\n  "permissions": {\n    "allow": []\n  },\n  "skillOverrides": {\n    "commit": "on"\n  }\n}\n',
       },
     ]);
-    expect(await ui.find({ key: "save" })).toBeUndefined();
+    expect(await ui.find({ type: "Text", text: /\d+ unsaved/ })).toBeUndefined();
     expect(ran).toEqual(["reload-plugins", "reload-skills"]);
     expect(await ui.find({ type: "Text", text: /not reloaded/ })).toBeUndefined();
+    await ui.unmount();
+  }
+});
+
+test("the filter narrows the rows of both tabs and stays when the tab changes", async ($, on) => {
+  const files = new Map<string, string>();
+  await fakeSession($, on, { files });
+  files.set(
+    USER_FILE,
+    JSON.stringify({
+      enabledPlugins: { "runpod@m": true, "difit@m": false },
+      skillOverrides: { commit: "off", "create-pr": "on" },
+    }),
+  );
+
+  for (const surface of ["terminal", "desktop"] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface });
+    await ui.press({ key: "tab-plugins" });
+    await ui.press({ key: "refresh" });
+    await ui.input({ key: "filter", text: "RUN", kind: "change" });
+    expect(await ui.find({ key: "p:runpod@m:user" })).toBeDefined();
+    expect(await ui.find({ key: "p:difit@m:user" })).toBeUndefined();
+    expect((await ui.find({ key: "tab-plugins" }))?.props.label).toBe(
+      "Plugins (1/2)",
+    );
+
+    // The same filter on the other tab: no skill holds "run".
+    await ui.press({ key: "tab-skills" });
+    expect(await ui.find({ key: "s:commit:user" })).toBeUndefined();
+    expect(await ui.find({ type: "Text", text: /No name holds "RUN"/ })).toBeDefined();
+
+    await ui.input({ key: "filter", text: "com" });
+    expect(await ui.find({ key: "s:commit:user" })).toBeDefined();
+    expect(await ui.find({ key: "s:create-pr:user" })).toBeUndefined();
+
+    await ui.input({ key: "filter", text: "" });
+    expect(await ui.find({ key: "s:create-pr:user" })).toBeDefined();
     await ui.unmount();
   }
 });
@@ -415,12 +452,12 @@ test("a change staged before the folder moved is not saved to the new one", asyn
   await ui.press({ key: "refresh" });
 
   expect(await ui.find({ type: "Text", text: /Dropped 1 change/ })).toBeDefined();
-  expect(await ui.find({ key: "save" })).toBeUndefined();
+  expect(await ui.find({ type: "Text", text: /\d+ unsaved/ })).toBeUndefined();
   expect(writes).toEqual([]);
   await ui.unmount();
 });
 
-/** Stages `commit` off in the local layer and saves it. */
+/** Stages `commit` on in the local layer and saves it. */
 async function saveOne($: Parameters<TestBody>[0]) {
   const ui = await $.ui.mount({ ...PANE, surface: "terminal" });
   await ui.press({ key: "tab-skills" });
@@ -614,7 +651,7 @@ test("where a mod may not write settings, Claude is asked and its turn is checke
   await clock.settle();
 
   expect(await ui.find({ type: "Text", text: /Claude saved 1 change/ })).toBeDefined();
-  expect(await ui.find({ key: "save" })).toBeUndefined();
+  expect(await ui.find({ type: "Text", text: /\d+ unsaved/ })).toBeUndefined();
   expect(ran).toEqual(["reload-plugins", "reload-skills"]);
   await ui.unmount();
 });
