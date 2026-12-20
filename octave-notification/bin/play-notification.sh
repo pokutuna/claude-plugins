@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Play a bell sound corresponding to the current herdr tab position or tmux window index.
-# Falls back to bell_0.wav if in neither or the index is out of range.
+# Play a bell sound corresponding to the current herdr tab position, tmux window
+# index, or Rex tab position.
+# Falls back to bell_0.wav if in none of them or the index is out of range.
 # Supports macOS (afplay) and Linux (paplay, aplay, pw-play).
 
 set -euo pipefail
@@ -32,14 +33,41 @@ herdr_tab_index() {
         | . + 1'
 }
 
-# Determine the window index: herdr tab position, then tmux window index.
-# herdr is checked first because it is the inner multiplexer when both are used.
+# Print the position (1-based) of this pane's Rex tab, counted across all
+# sessions in session order, like herdr_tab_index above.
+# In the rex CLI a tab is a window and a pane is a block. REX_BLOCK stays valid
+# when the pane's tab moves, so look up the tab that holds it now.
+rex_tab_index() {
+    command -v jq &>/dev/null || return 1
+    local window session w pos=0
+    window=$(rex block inspect "$REX_BLOCK" --json 2>/dev/null | jq -r '.block.window_id // empty')
+    [ -n "$window" ] || return 1
+    # `rex ls` prints sessions in session order, and `rex window ls` prints a
+    # session's tabs in tab order.
+    for session in $(rex ls -q --short=false 2>/dev/null); do
+        for w in $(rex window ls -s "$session" -q --short=false 2>/dev/null); do
+            pos=$((pos + 1))
+            if [ "$w" = "$window" ]; then
+                echo "$pos"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
+# Determine the window index: herdr tab position, then tmux window index, then
+# Rex tab position. The inner multiplexer is checked first: herdr runs inside
+# tmux or Rex, and tmux runs inside Rex.
 INDEX=""
 if [ "${HERDR_ENV:-}" = "1" ] && [ -n "${HERDR_PANE_ID:-}" ] && command -v herdr &>/dev/null; then
     INDEX=$(herdr_tab_index 2>/dev/null || true)
 fi
 if [ -z "$INDEX" ] && command -v tmux &>/dev/null && [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ]; then
-    INDEX=$(tmux display-message -t "$TMUX_PANE" -p '#{window_index}')
+    INDEX=$(tmux display-message -t "$TMUX_PANE" -p '#{window_index}' 2>/dev/null || true)
+fi
+if [ -z "$INDEX" ] && [ -n "${REX_BLOCK:-}" ] && command -v rex &>/dev/null; then
+    INDEX=$(rex_tab_index 2>/dev/null || true)
 fi
 INDEX=${INDEX:-0}
 

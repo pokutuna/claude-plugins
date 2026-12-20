@@ -1,19 +1,19 @@
 # octave-notification
 
-Play musical scale notification sounds based on the herdr tab position or tmux window index. Each tab or window gets a unique pitch, so you can tell which session completed by ear.
+Play musical scale notification sounds based on the herdr tab position, tmux window index, or Rex tab position. Each tab or window gets a unique pitch, so you can tell which session completed by ear.
 
 ## How it works
 
-A `Notification` hook plays a bell-like WAV file when Claude Code sends a notification (e.g., task completion after being idle for 6+ seconds). The pitch corresponds to the position of the pane's herdr tab, or to the tmux window index. In herdr, tabs are counted across all workspaces in sidebar order, so two tabs in the same workspace get different pitches, like tmux windows do. When herdr runs inside tmux, the herdr tab position is used.
+A `Notification` hook plays a bell-like WAV file when Claude Code sends a notification (e.g., task completion after being idle for 6+ seconds). The pitch corresponds to the position of the pane's herdr tab, to the tmux window index, or to the position of the pane's Rex tab. In herdr, tabs are counted across all workspaces in sidebar order, so two tabs in the same workspace get different pitches, like tmux windows do. Rex tabs are counted the same way, across all sessions in session order (the order `rex ls` prints). When multiplexers are nested, the inner one is used: herdr before tmux, and tmux before Rex.
 
 - Supports macOS (`afplay`) and Linux (`paplay`, `pw-play`, `aplay`)
-- Under herdr, the tab position needs `jq`. If it cannot be read, the tmux window index is used when herdr runs inside tmux
-- Falls back to the lowest note (B3) if neither index can be read
+- Under herdr or Rex, the tab position needs `jq`. If it cannot be read, the next one in the order above is used
+- Falls back to the lowest note (B3) if no index can be read
 - Uses the highest note (B6) if the index exceeds the range
 
 ## Sound map
 
-22 notes: B3 + 3 octaves (C4 - B6), mapped to index 0-21. Index 1 = C4 (Do), so herdr tabs (counted from 1) and tmux with `base-index 1` get Do-Re-Mi starting from the first one.
+22 notes: B3 + 3 octaves (C4 - B6), mapped to index 0-21. Index 1 = C4 (Do), so herdr and Rex tabs (counted from 1) and tmux with `base-index 1` get Do-Re-Mi starting from the first one.
 
 | Index | Note | Frequency (Hz) |
 |------:|:-----|----------------:|
@@ -50,7 +50,7 @@ octave-notification/
   hooks/hooks.json             # Notification hook definition
   bin/generate-sounds.py       # WAV generator script (uv run compatible)
   bin/play-notification.sh     # Playback script (macOS/Linux)
-  sounds/bell_{0..20}.wav      # Pre-generated bell sounds
+  sounds/bell_{0..21}.wav      # Pre-generated bell sounds
 ```
 
 ## Regenerating sounds

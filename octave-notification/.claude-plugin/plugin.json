@@ -1,7 +1,7 @@
 {
   "name": "octave-notification",
-  "description": "Play musical scale notification sounds based on herdr tab position or tmux window index. Each tab or window gets a unique pitch across 3 octaves.",
-  "version": "0.3.0",
+  "description": "Play musical scale notification sounds based on herdr tab position, tmux window index, or Rex tab position. Each tab or window gets a unique pitch across 3 octaves.",
+  "version": "0.4.0",
   "author": {
     "name": "pokutuna"
   },
@@ -12,6 +12,7 @@
     "sound",
     "tmux",
     "herdr",
+    "rex",
     "hooks"
   ]
 }
