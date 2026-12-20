@@ -4,12 +4,22 @@ Play musical scale notification sounds based on the herdr tab position, tmux win
 
 ## How it works
 
-A `Notification` hook plays a bell-like WAV file when Claude Code sends a notification (e.g., task completion after being idle for 6+ seconds). The pitch corresponds to the position of the pane's herdr tab, to the tmux window index, or to the position of the pane's Rex tab. In herdr, tabs are counted across all workspaces in sidebar order, so two tabs in the same workspace get different pitches, like tmux windows do. Rex tabs are counted the same way, across all sessions in session order (the order `rex ls` prints). When multiplexers are nested, the inner one is used: herdr before tmux, and tmux before Rex.
+A `Notification` hook plays a bell-like WAV file when Claude Code sends a notification: when it waits for permission to use a tool, or when you have not responded for 60 seconds after it finishes. The pitch corresponds to the position of the pane's herdr tab, to the tmux window index, or to the position of the pane's Rex tab. In herdr, tabs are counted across all workspaces in sidebar order, so two tabs in the same workspace get different pitches, like tmux windows do. Rex tabs are counted the same way, across all sessions in session order (the order `rex ls` prints). When multiplexers are nested, the inner one is used: herdr before tmux, and tmux before Rex.
 
 - Supports macOS (`afplay`) and Linux (`paplay`, `pw-play`, `aplay`)
 - Under herdr or Rex, the tab position needs `jq`. If it cannot be read, the next one in the order above is used
 - Falls back to the lowest note (B3) if no index can be read
 - Uses the highest note (B6) if the index exceeds the range
+
+### Shortening the wait
+
+To hear the sound sooner after Claude finishes, set `messageIdleNotifThresholdMs` (milliseconds) in `~/.claude.json`, or in `$CLAUDE_CONFIG_DIR/.claude.json` if `CLAUDE_CONFIG_DIR` is set. Claude Code ignores this key in `settings.json`.
+
+```json
+{
+  "messageIdleNotifThresholdMs": 6000
+}
+```
 
 ## Sound map
 
