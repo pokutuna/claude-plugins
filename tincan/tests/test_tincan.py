@@ -80,6 +80,11 @@ class Base(unittest.TestCase):
         self.hook(sid, "UserPromptSubmit", prompt=delivered)
         return self.idle(sid, last_assistant_message=body)
 
+    def received(self, listener):
+        """待ち受けに届いたメッセージを返す。"""
+        self.assertEqual(listener.wait(10), 2)
+        return listener.stderr.read()
+
     def until(self, cond, message="timeout"):
         end = time.time() + 15
         while time.time() < end:
@@ -133,12 +138,19 @@ class JoinTest(Base):
         self.run_as("B", "join", "r", "reviewer")
         self.assertIn("claude-1", self.run_as("A", "join", "r", "lead").stdout)
 
-
     def test_warns_about_members_of_another_repo(self):
         other = self.git_repo("other")
         self.assertNotIn("別のリポジトリ", self.run_as("A", "join", "review").stdout)
         self.assertNotIn("別のリポジトリ", self.run_as("B", "join", "review").stdout)
         self.assertIn("別のリポジトリのメンバーがいます: claude-1, claude-2", self.run_as("C", "join", "review", cwd=other).stdout)
+
+
+    def test_warns_until_codex_hook_runs(self):
+        self.run_as("A", "join")
+        self.assertIn("/hooks", self.run_as("B", "join", codex=True).stdout)
+        self.assertIn("/hooks", self.run_as("A", "ask", "codex-2", "q").stderr)
+        self.hook("B", "UserPromptSubmit", prompt="x")
+        self.assertEqual("", self.run_as("A", "ask", "codex-2", "q").stderr)
 
 
 class RoomIsolationTest(Base):
@@ -166,6 +178,12 @@ class AskTest(Base):
         super().setUp()
         self.run_as("A", "join", "r")
         self.run_as("B", "join", "r", "reviewer")
+
+    def ask_until_b_starts_answering(self):
+        listener = self.idle("B")
+        ask = self.popen("A", "ask", "--wait", "reviewer", "質問")
+        self.hook("B", "UserPromptSubmit", prompt=self.received(listener))
+        return ask
 
     def test_waiting_ask_gets_the_last_message_of_the_turn(self):
         listener = self.idle("B")
@@ -213,16 +231,18 @@ class AskTest(Base):
         self.assertEqual(to_b.wait(10), 2)
         self.assertNotIn("キー名", to_b.stderr.read())
 
-    def test_quoted_number_is_not_taken_as_the_question(self):
-        to_b = self.idle("B")
-        self.run_as("A", "ask", "reviewer", "q1")
-        self.assertEqual(to_b.wait(10), 2)
-        self.hook("B", "UserPromptSubmit", prompt=to_b.stderr.read())
-        self.run_as("B", "ask", "claude-1", "back")
-        self.idle("B", last_assistant_message="確認中")
-        self.hook("B", "UserPromptSubmit", prompt="[tincan #99] の件と [tincan #1] の件")
-        self.idle("B", last_assistant_message="無関係な返答")
-        self.assertNotIn("無関係な返答", self.run_as("A", "log").stdout)
+    def test_interrupting_a_turn_does_not_fail_a_question_it_only_quotes(self):
+        self.run_as("C", "join", "r")
+        self.run_as("B", "ask", "claude-3", "先に聞きたいこと")
+        to_b, to_c = self.idle("B"), self.idle("C")
+        self.run_as("A", "ask", "reviewer", "紹介文を書いて")
+        self.hook("B", "UserPromptSubmit", prompt=self.received(to_b))
+        self.run_as("B", "ask", "claude-1", "製品名は?")
+        to_b = self.idle("B", last_assistant_message="確認中")
+        self.answer("C", self.received(to_c), "[tincan #2] とは別の話")  # #2 は A の質問
+        self.hook("B", "UserPromptSubmit", prompt=self.received(to_b))
+        self.hook("B", "Interrupt")
+        self.assertNotIn("回答できませんでした", self.run_as("A", "log").stdout)
 
     def test_answer_is_held_until_the_question_back_is_answered(self):
         to_b = self.idle("B")
@@ -270,8 +290,8 @@ class AskTest(Base):
         self.assertIn("取り消していません", self.run_as("A", "ask", "--wait", "--timeout", "1", "reviewer", "遅い?").stdout)
         self.assertEqual(to_b.wait(10), 2)
         to_a = self.idle("A")
-        self.answer("B", to_b.stderr.read(), "遅い")
-        self.assertEqual(to_a.wait(10), 2)
+        self.answer("B", to_b.stderr.read(), "遅くなった回答")
+        self.assertIn("遅くなった回答", self.received(to_a))
 
     def test_busy_member_is_not_interrupted(self):
         listener = self.idle("B")
@@ -307,17 +327,23 @@ class AskTest(Base):
         self.assertIn("互いに進めません", self.run_as("B", "ask", "--wait", "claude-1", "逆に", check=False).stderr)
         self.run_as("B", "ask", "claude-1", "逆に")
 
-    def test_failures_are_reported_to_the_asker(self):
-        for event in ("Interrupt", "StopFailure", "leave"):
-            with self.subTest(event):
-                self.run_as("B", "join", "r")
-                listener = self.idle("B")
-                ask = self.popen("A", "ask", "--wait", "reviewer", "ねえ")
-                self.assertEqual(listener.wait(10), 2)
-                self.hook("B", "UserPromptSubmit", prompt=listener.stderr.read())
-                self.run_as("B", "leave") if event == "leave" else self.hook("B", event)
-                self.assertEqual(ask.wait(10), 1)
-                self.assertIn("回答できませんでした", ask.stdout.read())
+    def test_interrupted_turn_is_reported_to_the_asker(self):
+        ask = self.ask_until_b_starts_answering()
+        self.hook("B", "Interrupt")
+        self.assertEqual(ask.wait(10), 1)
+        self.assertIn("ターンが中断されました", ask.stdout.read())
+
+    def test_api_error_is_reported_to_the_asker(self):
+        ask = self.ask_until_b_starts_answering()
+        self.hook("B", "StopFailure")
+        self.assertEqual(ask.wait(10), 1)
+        self.assertIn("API エラー", ask.stdout.read())
+
+    def test_leaving_is_reported_to_the_asker(self):
+        ask = self.ask_until_b_starts_answering()
+        self.run_as("B", "leave")
+        self.assertEqual(ask.wait(10), 1)
+        self.assertIn("退出しました", ask.stdout.read())
 
     def test_new_listener_replaces_the_old_one(self):
         old = self.idle("B")
@@ -379,14 +405,7 @@ class AskTest(Base):
         self.assertIn("ユーザー からの質問", listener.stderr.read())
 
 
-class InertTest(Base):
-    def test_warns_until_codex_hook_runs(self):
-        self.run_as("A", "join")
-        self.assertIn("/hooks", self.run_as("B", "join", codex=True).stdout)
-        self.assertIn("/hooks", self.run_as("A", "ask", "codex-2", "q").stderr)
-        self.hook("B", "UserPromptSubmit", prompt="x")
-        self.assertEqual("", self.run_as("A", "ask", "codex-2", "q").stderr)
-
+class DatabaseTest(Base):
     def test_connects_while_another_process_writes_new_db(self):
         home = self.tmp / "home"
         home.mkdir(exist_ok=True)
@@ -400,6 +419,8 @@ class InertTest(Base):
         _, err = p.communicate(timeout=30)
         self.assertEqual((still_waiting, p.returncode), (True, 0), err)
 
+
+class NotJoinedTest(Base):
     def test_hooks_do_nothing_before_joining(self):
         self.assertEqual(self.hook("A", "Stop", "listen").wait(10), 0)
         self.assertFalse((self.tmp / "home").exists())

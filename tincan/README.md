@@ -20,7 +20,7 @@ Then ask in plain words, such as "ask Codex to review this design".
 | `/tincan:join ROOM [NAME]` | Join or create a room by name, optionally under a name such as `reviewer` |
 | `/tincan:leave` | Leave the room |
 
-Sessions in different worktrees of one repository find each other without a room name. If several rooms match, Claude lists them for you to choose.
+Sessions in different worktrees of one repository find each other without a room name. If several rooms match, the agent lists them for you to choose.
 
 ## CLI
 
@@ -33,7 +33,7 @@ Agents use `bin/tincan`. You can also run it in a shell, adding `--room ROOM`.
 | `tincan post MESSAGE` | Tell the whole room something that needs no answer. Starts no turn; each member sees it with their next message |
 | `tincan rooms` | List active rooms, nearest first |
 | `tincan members` | List the members of the room |
-| `tincan log` | Show the questions and answers |
+| `tincan log` | Show the latest 20 messages in the room (`--limit`) |
 
 `TO` is a member ID such as `codex-2`, or a name.
 

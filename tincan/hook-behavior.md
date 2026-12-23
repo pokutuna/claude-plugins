@@ -142,8 +142,6 @@ Claude Code では、続けて 2 回目以降のメッセージも処理し、�
 - `SessionEnd` は、Codex を通常の方法で終了したときや、どのクライアントでも開かれていない会話が 30 分間使われなかったときなどに発火する
 - API エラーでターンが終わったことを知らせる、`StopFailure` に当たるイベントは載っていない
 
-このリポジトリの `CLAUDE.md` には、Codex の validator が `hooks` フィールドを拒否するとあるが、codex-cli 0.179.0 では、`hooks` を書いたプラグインを `codex plugin add` で入れられ、hook も動いた。
-
 ## 確かめていないこと
 
 - Codex のプラグインに同梱した `SessionStart`、`Interrupt`、`SessionEnd` の hook が動くか
