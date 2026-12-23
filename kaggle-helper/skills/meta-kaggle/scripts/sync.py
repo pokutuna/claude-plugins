@@ -12,7 +12,7 @@ import io
 import json
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 DATA_DIR = Path.home() / ".meta-kaggle"
@@ -35,7 +35,9 @@ def get_remote_metadata() -> dict:
         text=True,
         check=True,
     )
-    lines = [l for l in result.stdout.splitlines() if not l.startswith("Warning:")]
+    lines = [
+        line for line in result.stdout.splitlines() if not line.startswith("Warning:")
+    ]
     reader = csv.DictReader(io.StringIO("\n".join(lines)))
     for row in reader:
         if row.get("ref") == DATASET_REF:
@@ -93,7 +95,7 @@ def save_metadata(remote: dict, file_info: dict[str, dict]) -> None:
     """Save metadata with download timestamp and file info."""
     metadata = {
         **remote,
-        "downloadedAt": datetime.now(timezone.utc).isoformat(),
+        "downloadedAt": datetime.now(UTC).isoformat(),
         "files": file_info,
     }
     METADATA_FILE.write_text(json.dumps(metadata, indent=2) + "\n")

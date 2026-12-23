@@ -45,9 +45,9 @@ from pathlib import Path
 DEFAULT_MARK = "kaggle/reviewed.md"
 KINDS = {"discussions": "discussion", "notebooks": "notebook"}
 VOLATILE_RE = re.compile(r"^(取得|公開スコア|監査):")
-FRONT_MATTER_RE = re.compile(r"\A---\n(.*?)^---\n", re.M | re.S)
-REVIEWED_RE = re.compile(r"^reviewed:[ \t]*(\S*).*$", re.M)
-DATE_RE = re.compile(r"^date:.*$", re.M)
+FRONT_MATTER_RE = re.compile(r"\A---\n(.*?)^---\n", re.MULTILINE | re.DOTALL)
+REVIEWED_RE = re.compile(r"^reviewed:[ \t]*(\S*).*$", re.MULTILINE)
+DATE_RE = re.compile(r"^date:.*$", re.MULTILINE)
 NEW_MARK = """---
 reviewed: {commit}
 date: {date}
@@ -69,14 +69,7 @@ def git(root: Path, *args: str, stdin: bytes | None = None) -> bytes:
 
 def resolve_commit(root: Path, name: str) -> str | None:
     proc = subprocess.run(
-        [
-            "git",
-            "rev-parse",
-            "--verify",
-            "-q",
-            "--end-of-options",
-            f"{name}^{{commit}}",
-        ],
+        ["git", "rev-parse", "-q", "--verify", "--end-of-options", name + "^{commit}"],
         cwd=root,
         capture_output=True,
         text=True,

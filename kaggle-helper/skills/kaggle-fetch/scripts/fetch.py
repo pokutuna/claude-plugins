@@ -56,7 +56,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 # 走査の規則は kaggle-audit skill と共用する
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(SCRIPT_DIR.parent.parent / "kaggle-audit" / "scripts"))
-import scan
+import scan  # noqa: E402
 
 EXTRACT_JS = SCRIPT_DIR / "extract-page.mjs"
 # ログイン済みのブラウザで読むこともあるので、外部から取らずに同梱のものをページに読み込む
@@ -72,15 +72,20 @@ NOTEBOOK_URL_RE = re.compile(
     r"^https?://(?:www\.)?kaggle\.com/code/([^/?#]+)/([^/?#]+)"
 )
 NOTEBOOK_REF_RE = re.compile(r"^([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+)$")
-FETCHED_RE = re.compile(r"^取得: (\S+)\n", re.M)
+FETCHED_RE = re.compile(r"^取得: (\S+)\n", re.MULTILINE)
 # insights.md の `取得:` 行は、分析した取得の日時を YYYY-MM-DD HH:MM のローカル時刻で書く
-INSIGHTS_FETCHED_RE = re.compile(r"^取得: (\d{4}-\d{2}-\d{2} \d{2}:\d{2})", re.M)
+INSIGHTS_FETCHED_RE = re.compile(
+    r"^取得: (\d{4}-\d{2}-\d{2} \d{2}:\d{2})", re.MULTILINE
+)
 CHANGES = "changes.diff"
 
 
 def repo_root() -> Path:
     proc = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True
+        ["git", "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        check=False,
     )
     return Path(proc.stdout.strip()) if proc.returncode == 0 else Path.cwd()
 
@@ -102,6 +107,7 @@ class Browser:
             capture_output=True,
             text=True,
             timeout=timeout,
+            check=False,
         )
 
     def extract(self, url: str) -> str:
@@ -135,7 +141,7 @@ class Browser:
 
 
 def comments_summary(markdown: str) -> dict:
-    m = re.search(r"^## Comments \((\d+)\)", markdown, re.M)
+    m = re.search(r"^## Comments \((\d+)\)", markdown, re.MULTILINE)
     return {
         "comments": int(m.group(1)) if m else None,
         "commentsTruncated": "読み込みを途中で打ち切った" in markdown,
@@ -213,12 +219,16 @@ def fetch_discussion(root: Path, url: str, disc_id: str, browser: Browser) -> di
     if dirs:
         target = dirs[0]
     else:
-        title = re.match(r"^# (.+)$", markdown, re.M)
+        title = re.match(r"^# (.+)$", markdown, re.MULTILINE)
         target = base / f"{disc_id}_{safe_title(title.group(1) if title else disc_id)}"
         target.mkdir()
     # 分析で、いつの時点の内容かを書けるように、取得日時を URL の行の後に入れる
     markdown = re.sub(
-        r"^(URL: .*)$", rf"\1\n取得: {now_local()}", markdown, count=1, flags=re.M
+        r"^(URL: .*)$",
+        rf"\1\n取得: {now_local()}",
+        markdown,
+        count=1,
+        flags=re.MULTILINE,
     )
     changes = record_changes(target, "discussion.md", {"discussion.md": markdown})
     (target / "discussion.md").write_text(markdown)
@@ -239,18 +249,14 @@ def shorten_line(line: str) -> str:
 
 def condense(code_path: Path) -> str:
     """Notebook (or script) source without outputs, with long lines and cells cut short."""
-    if code_path.suffix != ".ipynb":
+    if not scan.is_notebook(code_path):
         lines = code_path.read_text(errors="replace").splitlines()
-        return "```\n" + "\n".join(shorten_line(l) for l in lines) + "\n```\n"
-    nb = json.loads(code_path.read_text())
+        return "```\n" + "\n".join(map(shorten_line, lines)) + "\n```\n"
     parts = []
-    for i, cell in enumerate(nb.get("cells", []), 1):
-        src = cell.get("source", "")
-        src = "".join(src) if isinstance(src, list) else src
-        text = "\n".join(shorten_line(l) for l in src.splitlines())
+    for i, kind, src in scan.notebook_cells(code_path):
+        text = "\n".join(map(shorten_line, src.splitlines()))
         if len(text) > MAX_CELL_CHARS:
             text = f"{text[:MAX_CELL_CHARS]}\n…({len(text) - MAX_CELL_CHARS} chars omitted)"
-        kind = cell.get("cell_type", "code")
         if kind == "markdown":
             parts.append(f"<!-- cell {i} markdown -->\n{text}")
         else:
@@ -267,6 +273,7 @@ def fetch_notebook(
             ["kaggle", "kernels", "pull", ref, "-m", "-p", tmp],
             capture_output=True,
             text=True,
+            check=False,
         )
         meta_path = Path(tmp) / "kernel-metadata.json"
         if proc.returncode != 0 or not meta_path.exists():
@@ -396,7 +403,7 @@ def main() -> None:
                         root, p[1], p[2], browser, listing.get(f"{p[1]}/{p[2]}")
                     )
                 results.append((key, result))
-            except Exception as e:  # 1 件の失敗で残りを止めない
+            except Exception as e:  # noqa: BLE001 - 1 件の失敗で残りを止めない
                 results.append((key, {"target": target, "error": str(e)}))
         return results
 

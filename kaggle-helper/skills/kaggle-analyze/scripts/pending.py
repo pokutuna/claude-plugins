@@ -34,7 +34,8 @@ compares the hash of the code in audit-scan.md (written by kaggle-fetch) with th
     needed      no `監査:` line, or it is about another version of the code
     問題なし, 要確認, 該当なし
                 the judgement in insights.md. 該当なし is written here, without an analysis,
-                when the scan found no line and the mode needs no analysis either
+                when the scan found no line and the mode needs no analysis either. The
+                `## 監査` section about the previous code is removed then
     null        a discussion, no insights.md yet (the analysis writes it), or a notebook fetched
                 before the scan was introduced
 
@@ -50,8 +51,10 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-FETCHED_RE = re.compile(r"^取得: (\S+)$", re.M)
-INSIGHTS_FETCHED_RE = re.compile(r"^取得: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}).*$", re.M)
+FETCHED_RE = re.compile(r"^取得: (\S+)$", re.MULTILINE)
+INSIGHTS_FETCHED_RE = re.compile(
+    r"^取得: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}).*$", re.MULTILINE
+)
 DISCUSSION_RE = re.compile(
     r"^https?://(?:www\.)?kaggle\.com/competitions/[^/]+/discussion/(\d+)"
 )
@@ -60,16 +63,23 @@ NOTEBOOK_URL_RE = re.compile(
 )
 NOTEBOOK_REF_RE = re.compile(r"^([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+)$")
 
-
-SCANNED_CODE_RE = re.compile(r"^コード: (\w+)$", re.M)
-NO_HITS_RE = re.compile(r"^走査: 該当 0 行$", re.M)
-AUDIT_RE = re.compile(r"^監査: (問題なし|要確認|該当なし) \(コード (\w+)\)", re.M)
+SCANNED_CODE_RE = re.compile(r"^コード: (\w+)$", re.MULTILINE)
+NO_HITS_RE = re.compile(r"^走査: 該当 0 行$", re.MULTILINE)
+AUDIT_RE = re.compile(
+    r"^監査: (問題なし|要確認|該当なし) \(コード (\w+)\)", re.MULTILINE
+)
+AUDIT_SECTION_RE = re.compile(
+    r"^## 監査[ \t]*\n.*?(?=^## |\Z)", re.MULTILINE | re.DOTALL
+)
 HEADER_RE = re.compile(r"\A(?:(?:URL|種類|取得|公開スコア|環境):.*\n)+")
 
 
 def repo_root() -> Path:
     proc = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True
+        ["git", "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        check=False,
     )
     return Path(proc.stdout.strip()) if proc.returncode == 0 else Path.cwd()
 
@@ -120,12 +130,13 @@ def set_fetched_line(text: str, line: str) -> str:
 
 def set_audit_line(text: str, line: str) -> str:
     """Replace the `監査:` line, or add it at the end of the header lines."""
-    if re.search(r"^監査:", text, re.M):
-        return re.sub(r"^監査:.*$", line, text, count=1, flags=re.M)
+    if re.search(r"^監査:", text, re.MULTILINE):
+        return re.sub(r"^監査:.*$", line, text, count=1, flags=re.MULTILINE)
     return HEADER_RE.sub(lambda m: m.group(0) + line + "\n", text, count=1)
 
 
-def audit_state(d: Path, insights: Path, mode: str) -> str | None:
+def update_audit(d: Path, insights: Path, mode: str) -> str | None:
+    """The `audit` of a notebook. Writes 該当なし to insights.md when nothing needs judging."""
     scan = d / "audit-scan.md"
     if not scan.exists():
         return None
@@ -136,7 +147,9 @@ def audit_state(d: Path, insights: Path, mode: str) -> str | None:
     if code and judged and judged.group(2) == code.group(1):
         return judged.group(1)
     if code and NO_HITS_RE.search(scanned) and mode in ("done", "unchanged", "trivial"):
-        insights.write_text(set_audit_line(text, f"監査: 該当なし (コード {code.group(1)})"))
+        text = AUDIT_SECTION_RE.sub("", text, count=1)
+        line = f"監査: 該当なし (コード {code.group(1)})"
+        insights.write_text(set_audit_line(text, line))
         return "該当なし"
     return "needed"
 
@@ -146,7 +159,7 @@ def bring_up_to_date(d: Path, kind: str, fetched: str, insights: Path) -> None:
     text = insights.read_text()
     if kind == "discussion":
         m = re.search(
-            r"^## Comments \((\d+)\)", (d / "discussion.md").read_text(), re.M
+            r"^## Comments \((\d+)\)", (d / "discussion.md").read_text(), re.MULTILINE
         )
         line = f"取得: {fetched}" + (f" / コメント {m.group(1)} 件" if m else "")
         text = set_fetched_line(text, line)
@@ -159,17 +172,19 @@ def bring_up_to_date(d: Path, kind: str, fetched: str, insights: Path) -> None:
         text = set_fetched_line(text, line)
         if listing.get("score") is not None:
             score = f"公開スコア: {listing['score']}"
-            if re.search(r"^公開スコア:", text, re.M):
-                text = re.sub(r"^公開スコア:.*$", score, text, count=1, flags=re.M)
+            if re.search(r"^公開スコア:", text, re.MULTILINE):
+                text = re.sub(
+                    r"^公開スコア:.*$", score, text, count=1, flags=re.MULTILINE
+                )
             else:
                 text = re.sub(
-                    r"^(取得: .*)$", rf"\1\n{score}", text, count=1, flags=re.M
+                    r"^(取得: .*)$", rf"\1\n{score}", text, count=1, flags=re.MULTILINE
                 )
     insights.write_text(text)
 
 
 # fetch.py が差分を取る前に除く `取得:` の行。差分の行番号は、この行を除いたもので数える
-DIFF_FETCHED_RE = re.compile(r"^取得: (\S+)\n", re.M)
+DIFF_FETCHED_RE = re.compile(r"^取得: (\S+)\n", re.MULTILINE)
 DIFF_FILE_RE = re.compile(r"^--- (\S+) \(取得 ")
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 CELL_RE = re.compile(r"^<!-- cell \d+ (\w+)")
@@ -245,7 +260,9 @@ def trivial_change(d: Path, kind: str, diff: str) -> bool:
     cells: list[str | None] = []
     if kind == "notebook":
         cell = None
-        source = DIFF_FETCHED_RE.sub("", (d / "source.md").read_text(errors="replace"), count=1)
+        source = DIFF_FETCHED_RE.sub(
+            "", (d / "source.md").read_text(errors="replace"), count=1
+        )
         for line in source.splitlines():
             if m := CELL_RE.match(line):
                 cell = m.group(1)
@@ -263,7 +280,9 @@ def trivial_change(d: Path, kind: str, diff: str) -> bool:
             return bool(m and k and m.group(1) == k.group(1))
         if name not in ("source.md", "comments.md"):
             return False
-        if n == 1 or (NOTEBOOK_URL_LINE_RE.match(old) and NOTEBOOK_URL_LINE_RE.match(new)):
+        if n == 1 or (
+            NOTEBOOK_URL_LINE_RE.match(old) and NOTEBOOK_URL_LINE_RE.match(new)
+        ):
             return True
         return (
             name == "source.md"
@@ -302,34 +321,37 @@ def check(root: Path, target: str, d: Path | None) -> dict:
     if not insights.exists():
         result["mode"] = "new"
         return result
-    result["insightsBytes"] = insights.stat().st_size
     text = insights.read_text(errors="replace")
     if not text.startswith("URL:"):
         result["mode"] = "invalid"
+        result["insightsBytes"] = insights.stat().st_size
         return result
 
     m = FETCHED_RE.search(fetched_file.read_text(errors="replace")[:2000])
     fetched = local_minute(m.group(1)) if m else None
     analyzed = INSIGHTS_FETCHED_RE.search(text)
     changes = d / "changes.diff"
+    diff = changes.read_text() if changes.exists() else None
     if analyzed is not None and fetched and analyzed.group(1) == fetched:
         result["mode"] = "done"
-    elif analyzed is None and (not changes.exists() or not fetched):
+    elif diff is None or not fetched:
         # `取得:` 行の無い insights.md は、その行を書く前の形式で、取得した内容を分析したもの。
         # 取り直すと changes.diff ができる
-        result["mode"] = "done"
-    elif not changes.exists() or not fetched:
-        result["mode"] = "full"
-    elif changes.read_text().strip() == "" or trivial_change(d, kind, changes.read_text()):
-        bring_up_to_date(d, kind, fetched, insights)
-        result["mode"] = "unchanged" if changes.read_text().strip() == "" else "trivial"
-        result["insightsBytes"] = insights.stat().st_size
+        result["mode"] = "done" if analyzed is None else "full"
+    elif not diff.strip():
+        result["mode"] = "unchanged"
+    elif trivial_change(d, kind, diff):
+        result["mode"] = "trivial"
     else:
         result["mode"] = "diff"
-        result["changes"] = len(changes.read_text().splitlines())
+        result["changes"] = len(diff.splitlines())
+
+    if result["mode"] in ("unchanged", "trivial"):
+        bring_up_to_date(d, kind, fetched, insights)
     if kind == "notebook":
-        result["audit"] = audit_state(d, insights, result["mode"])
-        result["insightsBytes"] = insights.stat().st_size
+        result["audit"] = update_audit(d, insights, result["mode"])
+    # 上の 2 つが insights.md を書き換えるので、大きさは最後に見る
+    result["insightsBytes"] = insights.stat().st_size
     return result
 
 

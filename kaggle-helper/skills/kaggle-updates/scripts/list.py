@@ -1,6 +1,6 @@
 #!/usr/bin/env -S uv run --script
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # dependencies = []
 # ///
 """List recent Kaggle discussions and notebooks of a competition, compare them with kaggle/,
@@ -51,7 +51,10 @@ MAX_TOTAL = 30
 
 def repo_root() -> Path:
     proc = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True
+        ["git", "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        check=False,
     )
     return Path(proc.stdout.strip()) if proc.returncode == 0 else Path.cwd()
 
@@ -63,6 +66,7 @@ def run_listing(url: str, script: str, session: str) -> dict:
             capture_output=True,
             text=True,
             timeout=timeout,
+            check=False,
         )
 
     proc = cli("goto", url)
@@ -85,19 +89,21 @@ def run_listing(url: str, script: str, session: str) -> dict:
 def to_local(iso: str | None) -> str | None:
     if not iso:
         return iso
-    return datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone().isoformat()
+    return datetime.fromisoformat(iso).astimezone().isoformat()
 
 
 def parse_time(iso: str | None) -> datetime | None:
     if not iso:
         return None
-    t = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    t = datetime.fromisoformat(iso)
     return t if t.tzinfo else t.astimezone()
 
 
 def fetched_time(path: Path) -> datetime | None:
     """The `取得:` line that fetch.py writes."""
-    m = re.search(r"^取得: (\S+)", path.read_text(errors="replace")[:2000], re.M)
+    m = re.search(
+        r"^取得: (\S+)", path.read_text(errors="replace")[:2000], re.MULTILINE
+    )
     try:
         return parse_time(m.group(1)) if m else None
     except ValueError:
@@ -118,7 +124,7 @@ def discussion_state(root: Path, topic: dict) -> dict:
         return {"state": "new", "localDir": None}
 
     text = fetched.read_text(errors="replace")
-    m = re.search(r"^## Comments \((\d+)\)", text, re.M)
+    m = re.search(r"^## Comments \((\d+)\)", text, re.MULTILINE)
     if m is None:
         updated = True
     elif "読み込みを途中で打ち切った" in text:
@@ -276,20 +282,11 @@ def main() -> None:
                 ),
             )
         recommend(items, data["hotVotes"], rankings)
-        listing = tempfile.NamedTemporaryFile(
+        keys = ("id", "version", "score", "votes", "comments", "runAt")
+        with tempfile.NamedTemporaryFile(
             "w", prefix="kaggle-listing-", suffix=".json", delete=False
-        )
-        json.dump(
-            {
-                n["ref"]: {
-                    k: n[k]
-                    for k in ("id", "version", "score", "votes", "comments", "runAt")
-                }
-                for n in items
-            },
-            listing,
-        )
-        listing.close()
+        ) as listing:
+            json.dump({n["ref"]: {k: n[k] for k in keys} for n in items}, listing)
         result["notebooks"] = {
             "truncated": data["truncated"],
             "hotVotes": data["hotVotes"],

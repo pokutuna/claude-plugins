@@ -277,7 +277,7 @@ def main():
                 json.dumps(
                     {
                         "status": "already_exists",
-                        "message": f"Subset already exists. Use --update to re-extract.",
+                        "message": "Subset already exists. Use --update to re-extract.",
                         "outputDir": str(output_dir),
                         **meta,
                     },

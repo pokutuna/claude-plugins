@@ -15,6 +15,11 @@ variables read by a plain name, are not reported.
 
 Nothing is executed and archives are not opened. Files that were not scanned (binaries,
 archives, unknown extensions) are counted at the end, so unpack or look at them separately.
+Symbolic links found in a directory are not followed, because they can point outside it. They
+are listed there too.
+
+For each argument that is a file, the hash of its code is printed (`コード:`), to compare with
+the one in the `監査:` line of insights.md.
 
 Notebooks are scanned cell by cell, without outputs. Code cells get the Python and the C/C++
 patterns, because they often carry C++ source in a string or a %%writefile cell. Markdown
@@ -22,7 +27,8 @@ cells are only checked for instructions aimed at an AI.
 
 Long base64 strings are decoded, decompressed (gzip, zlib, xz, bz2) and, when the result is
 text, scanned too: notebooks carry whole source files this way. Such matches are shown with
-`(展開)`. A string that does not become text is reported as such and needs to be looked into.
+`(展開)`. A string that does not become text, is nested more than MAX_UNPACK_DEPTH deep, or of
+which only a part was scanned, is reported as such and needs to be looked into.
 
 Without --all, at most MAX_PER_CATEGORY lines per category are printed, and the number left out
 is shown. --extract writes each code cell and the text of each embedded string to DIR, one file
@@ -99,6 +105,8 @@ PATTERNS = [
     ("install", "all", r"\b(pip|pip3|uv|conda|npm|apt|apt-get|brew)\s+(install|add)\b"),
     ("prompt", "text", r"(?i)(ignore (all |the )?(previous|above|prior) instructions|system prompt|you are (an? )?(ai|assistant|claude|llm|agent)\b|as an ai\b|指示を無視|以前の指示)"),
 ]  # fmt: skip
+# splitlines() は改ページなどでも分けるので、行番号がエディタとずれる
+NEWLINE_RE = re.compile(r"\r\n?|\n")
 COMPILED = [(label, lang, re.compile(p)) for label, lang, p in PATTERNS]
 CATEGORIES = list(dict.fromkeys(label for label, _, _ in PATTERNS))
 
@@ -131,7 +139,7 @@ def scan_text(text: str, langs: set[str], where: str) -> list[Hit]:
     """langs is the set of pattern languages to apply. A line is reported once per category."""
     patterns = [(label, rx) for label, lang, rx in COMPILED if lang in langs]
     hits = []
-    for n, line in enumerate(text.splitlines(), 1):
+    for n, line in enumerate(NEWLINE_RE.split(text), 1):
         seen = set()
         for label, rx in patterns:
             if label not in seen and (m := rx.search(line)):
@@ -146,7 +154,6 @@ BLOB_RE = re.compile(
     rf"[A-Za-z0-9+/_-]{{40,}}={{0,2}}(?:(?:\\?\r?\n|{QUOTED_JOIN})[A-Za-z0-9+/_-]+={{0,2}})*"
 )
 
-
 BINARY_MAGIC = {
     b"\x89PNG": "PNG 画像",
     b"\xff\xd8\xff": "JPEG 画像",
@@ -158,21 +165,24 @@ BINARY_MAGIC = {
 }
 
 
-def decompress(data: bytes) -> bytes:
-    """Undo the compression. Plain data is returned as is.
+def decompress(data: bytes) -> tuple[bytes, bool]:
+    """The data without its compression, if any, and whether that is all of it.
 
     At most MAX_UNPACKED_BYTES + 1 bytes are read, so that a cut can be told from the length.
+    Only the first stream is read: what follows it, or a stream that does not end, is not all.
     """
-    limit = MAX_UNPACKED_BYTES + 1
     if data[:2] == b"\x1f\x8b":
-        return zlib.decompressobj(wbits=31).decompress(data, limit)
-    if data[:2] in (b"\x78\x01", b"\x78\x5e", b"\x78\x9c", b"\x78\xda"):
-        return zlib.decompressobj().decompress(data, limit)
-    if data[:6] == b"\xfd7zXZ\x00":
-        return lzma.LZMADecompressor().decompress(data, limit)
-    if data[:3] == b"BZh":
-        return bz2.BZ2Decompressor().decompress(data, limit)
-    return data
+        d = zlib.decompressobj(wbits=31)
+    elif data[:2] in (b"\x78\x01", b"\x78\x5e", b"\x78\x9c", b"\x78\xda"):
+        d = zlib.decompressobj()
+    elif data[:6] == b"\xfd7zXZ\x00":
+        d = lzma.LZMADecompressor()
+    elif data[:3] == b"BZh":
+        d = bz2.BZ2Decompressor()
+    else:
+        return data, True
+    out = d.decompress(data, MAX_UNPACKED_BYTES + 1)
+    return out, d.eof and not d.unused_data
 
 
 def unpack(blob: str) -> tuple[str | None, str]:
@@ -180,7 +190,7 @@ def unpack(blob: str) -> tuple[str | None, str]:
     raw = re.sub(QUOTED_JOIN, "", blob)
     raw = re.sub(r"[\s\\=]", "", raw).replace("-", "+").replace("_", "/")
     try:
-        data = decompress(base64.b64decode(raw + "=" * (-len(raw) % 4)))
+        data, whole = decompress(base64.b64decode(raw + "=" * (-len(raw) % 4)))
     except (binascii.Error, ValueError, zlib.error, lzma.LZMAError, OSError, EOFError):
         return None, "base64 として展開できない"
     for magic, name in BINARY_MAGIC.items():
@@ -188,27 +198,39 @@ def unpack(blob: str) -> tuple[str | None, str]:
             return None, f"展開すると {name}。中は走査していない"
     if data[257:262] == b"ustar":
         return None, "展開すると tar。中は走査していない"
-    cut = len(data) > MAX_UNPACKED_BYTES
+    too_big = len(data) > MAX_UNPACKED_BYTES
     try:
-        # 打ち切ったときは、最後の文字が途中で切れていることがある
-        text = data.decode("utf-8", "ignore" if cut else "strict")
+        # 途中までしか無いときは、最後の文字が切れていることがある
+        text = data.decode("utf-8", "strict" if whole and not too_big else "ignore")
     except UnicodeDecodeError:
-        text = "\x00"
-    if "\x00" in text:
+        text = None
+    if text is None or "\x00" in text:
         return None, "展開してもテキストにならない"
-    if cut:
+    if too_big:
         return text, f"展開すると大きすぎるので、先頭の {len(text)} 字だけを走査した"
+    if not whole:
+        return text, (
+            f"展開できたのは先頭の {len(text)} 字だけ。"
+            "圧縮データに続きがあるか途中で切れていて、残りは走査していない"
+        )
     return text, f"展開すると {len(text)} 字のテキスト。先頭: {text[:60]!r}"
 
 
 def scan_blobs(text: str, langs: set[str], where: str, depth: int) -> list[Hit]:
+    """The base64 strings in the text, and the matches in what they unpack to."""
     hits = []
+    line_no, counted = 1, 0
     for m in BLOB_RE.finditer(text):
         blob = m.group(0)
         if len(blob) < MIN_BLOB_CHARS:
             continue
-        at = f"{where}:{text.count(chr(10), 0, m.start()) + 1}"
-        inner, note = unpack(blob)
+        line_no += len(NEWLINE_RE.findall(text, counted, m.start()))
+        counted = m.start()
+        at = f"{where}:{line_no}"
+        if depth < MAX_UNPACK_DEPTH:
+            inner, note = unpack(blob)
+        else:
+            inner, note = None, "入れ子が深いので展開していない。中は走査していない"
         hits.append(Hit("obfuscation", at, f"{len(blob)} 字の埋め込み。{note}", inner))
         if inner is not None:
             hits += scan_source(inner, langs - {"cell"}, f"{at} (展開)", depth + 1)
@@ -217,10 +239,11 @@ def scan_blobs(text: str, langs: set[str], where: str, depth: int) -> list[Hit]:
 
 def scan_source(text: str, langs: set[str], where: str, depth: int = 0) -> list[Hit]:
     """Matches in the text and in what is embedded in it."""
-    hits = scan_text(text, langs, where)
-    if depth < MAX_UNPACK_DEPTH:
-        hits += scan_blobs(text, langs, where, depth)
-    return hits
+    return scan_text(text, langs, where) + scan_blobs(text, langs, where, depth)
+
+
+def is_notebook(path: Path) -> bool:
+    return path.suffix.lower() == ".ipynb"
 
 
 def cell_source(cell: dict) -> str:
@@ -239,7 +262,7 @@ def notebook_cells(path: Path) -> list[tuple[int, str, str]]:
 
 def code_hash(path: Path) -> str:
     """Hash of the code. For a notebook, only the code cells count, not text or outputs."""
-    if path.suffix == ".ipynb":
+    if is_notebook(path):
         cells = [src for _, kind, src in notebook_cells(path) if kind != "markdown"]
         data = json.dumps(cells, ensure_ascii=False).encode("utf-8", "surrogatepass")
     else:
@@ -247,53 +270,65 @@ def code_hash(path: Path) -> str:
     return hashlib.sha256(data).hexdigest()[:HASH_CHARS]
 
 
+def scan_notebook(path: Path, name: str) -> list[Hit]:
+    hits = []
+    for i, kind, src in notebook_cells(path):
+        where = f"{name} cell {i}"
+        if kind == "markdown":
+            hits += scan_text(src, {"text"}, where)
+        else:
+            hits += scan_source(src, {"py", "c", "all", "text", "cell"}, where)
+    return hits
+
+
+def source_langs(path: Path) -> set[str] | None:
+    """The pattern languages for a source file, or None when it is not one this scans."""
+    suffix = path.suffix.lower()
+    if suffix in C_SUFFIXES:
+        return {"c", "all", "text"}
+    if suffix in PY_SUFFIXES:
+        return {"py", "c", "all", "text"}
+    is_requirements = "requirements" in path.name and suffix == ".txt"
+    if suffix in OTHER_SUFFIXES or path.name in OTHER_NAMES or is_requirements:
+        return {"all", "text"}
+    return None
+
+
 def scan_file(path: Path, name: str) -> list[Hit] | None:
     """Matches in one file, or None when it is not a kind of file this scans."""
-    suffix = path.suffix.lower()
-    if suffix == ".ipynb":
-        hits = []
-        for i, kind, src in notebook_cells(path):
-            langs = (
-                {"text"} if kind == "markdown" else {"py", "c", "all", "text", "cell"}
-            )
-            hits += (scan_text if kind == "markdown" else scan_source)(
-                src, langs, f"{name} cell {i}"
-            )
-        return hits
-    if suffix in C_SUFFIXES:
-        langs = {"c", "all", "text"}
-    elif suffix in PY_SUFFIXES:
-        langs = {"py", "c", "all", "text"}
-    elif (
-        suffix in OTHER_SUFFIXES
-        or path.name in OTHER_NAMES
-        or ("requirements" in path.name and suffix == ".txt")
-    ):
-        langs = {"all", "text"}
-    else:
+    if is_notebook(path):
+        return scan_notebook(path, name)
+    langs = source_langs(path)
+    if langs is None:
         return None
     return scan_source(path.read_text(errors="replace"), langs, name)
 
 
-def list_files(path: Path) -> list[Path]:
+def list_files(path: Path) -> tuple[list[Path], list[Path]]:
+    """The files to scan, and the symbolic links found on the way, which are not followed."""
     if path.is_file():
-        return [path]
-    files = []
+        return [path], []
+    files, links = [], []
     for base, dirs, names in os.walk(path):
         dirs[:] = sorted(d for d in dirs if d != ".git")
-        files += [Path(base) / n for n in sorted(names)]
-    return files
+        links += [p for d in dirs if (p := Path(base) / d).is_symlink()]
+        for p in (Path(base) / n for n in sorted(names)):
+            (links if p.is_symlink() else files).append(p)
+    return files, links
 
 
 def scan_paths(paths: list[Path]) -> Result:
     result = Result()
     for path in paths:
-        for f in list_files(path):
+        files, links = list_files(path)
+        # 渡されたディレクトリの外を指せるので、中を読まない
+        result.skipped += [f"{p} (リンク。先は読んでいない)" for p in links]
+        for f in files:
             name = str(f)
             try:
                 hits = scan_file(f, name)
-            except (OSError, ValueError, AttributeError) as e:
-                # 読めないファイルを、当たりが無かったファイルと区別する
+            except (OSError, ValueError, AttributeError, TypeError) as e:
+                # 読めないファイルや形の崩れた notebook を、当たりが無かったファイルと区別する
                 result.skipped.append(f"{name} (読めない: {e})")
                 continue
             if hits is not None:
@@ -311,7 +346,7 @@ def render_hits(hits: list[Hit], limit: int | None = MAX_PER_CATEGORY) -> str:
         if not counts[category]:
             continue
         rows = [h for h in hits if h.category == category]
-        shown = rows if limit is None else rows[:limit]
+        shown = rows[:limit]
         parts.append(f"== {category} ({len(rows)} 行)")
         parts += [f"{h.where}: {h.text}" for h in shown]
         if len(rows) > len(shown):
@@ -325,18 +360,18 @@ def notebook_report(code_path: Path, hits: list[Hit] | None) -> str:
     head = f"コード: {code_hash(code_path)}\n"
     if hits is None:
         return f"{head}走査: していない ({code_path.name} は対象外の形式)\n"
-    return f"{head}走査: 該当 {len(hits)} 行\n\n" + (
-        "```\n" + render_hits(hits).rstrip().replace("```", "'''") + "\n```\n"
-        if hits
-        else ""
-    )
+    report = f"{head}走査: 該当 {len(hits)} 行\n\n"
+    if hits:
+        # 当たった行の中の ``` で、囲みを閉じさせない
+        report += "```\n" + render_hits(hits).rstrip().replace("```", "'''") + "\n```\n"
+    return report
 
 
 def extract(paths: list[str], hits: list[Hit], out: Path) -> None:
     """Write the code cells and the unpacked strings as text files, and print what each one is."""
     texts = []
     for name in paths:
-        if name.lower().endswith(".ipynb"):
+        if is_notebook(Path(name)):
             texts += [
                 (f"{name} cell {i}", src)
                 for i, kind, src in notebook_cells(Path(name))
@@ -349,6 +384,20 @@ def extract(paths: list[str], hits: list[Hit], out: Path) -> None:
         file = out / f"{i:03}.txt"
         file.write_text(text, errors="replace")
         print(f"{file}: {where}")
+
+
+def print_result(result: Result, paths: list[Path], limit: int | None) -> None:
+    print(render_hits(result.hits, limit))
+    print(f"走査した {len(result.scanned)} ファイル、該当 {len(result.hits)} 行")
+    for path in paths:
+        if path.is_file() and str(path) in result.scanned:
+            print(f"コード: {code_hash(path)} ({path})")
+    if result.skipped:
+        print(f"走査していない {len(result.skipped)} ファイル:")
+        shown = result.skipped[:limit]
+        print("\n".join(f"  {s}" for s in shown))
+        if len(result.skipped) > len(shown):
+            print(f"  (他 {len(result.skipped) - len(shown)} ファイル)")
 
 
 def main() -> int:
@@ -369,14 +418,7 @@ def main() -> int:
         print(f"無いパス: {', '.join(missing)}", file=sys.stderr)
         return 2
     result = scan_paths(args.paths)
-    print(render_hits(result.hits, None if args.all else MAX_PER_CATEGORY))
-    print(f"走査した {len(result.scanned)} ファイル、該当 {len(result.hits)} 行")
-    if result.skipped:
-        print(f"走査していない {len(result.skipped)} ファイル:")
-        shown = result.skipped if args.all else result.skipped[:MAX_PER_CATEGORY]
-        print("\n".join(f"  {s}" for s in shown))
-        if len(result.skipped) > len(shown):
-            print(f"  (他 {len(result.skipped) - len(shown)} ファイル)")
+    print_result(result, args.paths, None if args.all else MAX_PER_CATEGORY)
     if args.extract:
         extract(result.scanned, result.hits, args.extract)
     return 0
