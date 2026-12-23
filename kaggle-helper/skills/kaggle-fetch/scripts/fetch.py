@@ -24,6 +24,8 @@ Notebook   -> kaggle/notebooks/<kernel id>_<slug>/
     (the code without outputs, long lines and cells cut short, for reading).
     The directory is found by the kernel id (id_no), so it is reused even if the slug changed
     (slugChanged: true in the output).
+    audit-scan.md has the lines of the code that touch the outside or look obfuscated, found by
+    kaggle-audit's scan.py, and the hash of the code. Its line count is `auditHits` in the output.
     With --listing (the listingFile of kaggle-updates' list.py), the notebook's version, score,
     votes, comments and runAt in the listing are saved to listing.json with fetchedAt.
     Without it, an existing listing.json is removed.
@@ -51,6 +53,11 @@ from datetime import datetime
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+# 走査の規則は kaggle-audit skill と共用する
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(SCRIPT_DIR.parent.parent / "kaggle-audit" / "scripts"))
+import scan
+
 EXTRACT_JS = SCRIPT_DIR / "extract-page.mjs"
 # ログイン済みのブラウザで読むこともあるので、外部から取らずに同梱のものをページに読み込む
 TURNDOWN_JS = SCRIPT_DIR / "turndown.js"
@@ -274,6 +281,9 @@ def fetch_notebook(
             f"# {meta['title']}\n\nURL: https://www.kaggle.com/code/{ref}\n取得: {now_local()}\n\n"
             + condense(code_file)
         )
+        # source.md は長い行とセルを切り詰めているので、走査は取得したコードそのものにかける
+        audit_hits = scan.scan_file(code_file, code_file.name)
+        audit = scan.notebook_report(code_file, audit_hits)
 
         base = root / "kaggle" / "notebooks"
         base.mkdir(parents=True, exist_ok=True)
@@ -307,6 +317,7 @@ def fetch_notebook(
 
     (target / "source.md").write_text(source)
     (target / "comments.md").write_text(comments)
+    (target / "audit-scan.md").write_text(audit)
     listing_path = target / "listing.json"
     if listing:
         # 次の一覧で、スコアが前回の取得から変わったかを見るために残す
@@ -327,6 +338,7 @@ def fetch_notebook(
         "absDir": str(target),
         "slugChanged": target.name != f"{meta['id_no']}_{slug}",
         "changes": changes,
+        "auditHits": None if audit_hits is None else len(audit_hits),
         **comments_summary(comments),
     }
 

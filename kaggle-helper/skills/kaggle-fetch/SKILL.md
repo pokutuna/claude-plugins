@@ -69,6 +69,7 @@ uv run ${CLAUDE_PLUGIN_ROOT}/skills/kaggle-fetch/scripts/fetch.py --session kagg
   - `kaggle kernels pull -m` で取得したコードのファイルと `kernel-metadata.json`
   - `comments.md`: コメントページの内容
   - `source.md`: 出力を除き、長い行とセルを切り詰めたコード。分析ではこれを読む
+  - `audit-scan.md`: コードのうち、外部に触れる行と難読化の手がかりになる行。`kaggle-audit` skill と共通の走査で、取得のたびに書く。コードは実行しない。当たった行が不審とは限らず、判断は `kaggle-analyze` skill が行う
   - `listing.json`: `--listing` があるときだけ。一覧で読んだ版、スコア、votes、コメント数、実行日時と、取得日時。`--listing` が無いときは、前回の `listing.json` を消す
   - ディレクトリは kernel id で探すので、slug が変わっても同じディレクトリに保存する。名前の slug は最初に取得したときのまま
 - 取り直したもので `insights.md` があれば、前回分析した取得からの差分を `changes.diff` に書く。`取得:` の行の違いは含めない。`kaggle-analyze` skill はこれを読んで、変わったところだけを反映する
@@ -77,12 +78,13 @@ uv run ${CLAUDE_PLUGIN_ROOT}/skills/kaggle-fetch/scripts/fetch.py --session kagg
 
 ```json
 {"type": "discussion", "id": 760095, "dir": "kaggle/discussions/760095_...", "changes": 12, "comments": 1, "commentsTruncated": false}
-{"type": "notebook", "ref": "user/slug", "id_no": 145952068, "dir": "kaggle/notebooks/145952068_slug", "absDir": "/path/to/repo/kaggle/notebooks/145952068_slug", "slugChanged": false, "changes": 0, "comments": 0, "commentsTruncated": false}
+{"type": "notebook", "ref": "user/slug", "id_no": 145952068, "dir": "kaggle/notebooks/145952068_slug", "absDir": "/path/to/repo/kaggle/notebooks/145952068_slug", "slugChanged": false, "changes": 0, "auditHits": 3, "comments": 0, "commentsTruncated": false}
 {"target": "https://example.com/x", "error": "..."}
 ```
 
 - `absDir`: `dir` の絶対パス。Step 3 で使う
 - `changes`: `changes.diff` の行数。`0` は内容が前回の分析から変わっていない。`null` は差分を作っていない (`insights.md` が無いか、前回の分析がどの取得をもとにしたか分からない)
+- `auditHits`: `audit-scan.md` にある行の数。`null` は、走査できない形式のコード
 - `commentsTruncated`: コメントが 300 件を超えたため読み込みを打ち切った。`comments` は読み込めた件数
 - `error`: その 1 件は取得できていない。他の件は取得できている
 
