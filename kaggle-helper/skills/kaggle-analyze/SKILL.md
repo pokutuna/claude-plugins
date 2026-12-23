@@ -45,7 +45,7 @@ uv run ${CLAUDE_PLUGIN_ROOT}/skills/kaggle-analyze/scripts/pending.py [引数...
 - `trivial`: 変化が分析に影響しないものだけだった。notebook はタイトル、slug、Markdown セルの中の数字だけ、discussion は votes と順位の表示だけの変化である。`unchanged` と同じく、スクリプトが書き換え済み。分析しない
 - `done`: 分析は済んでいる。分析しない
 - `invalid`: `insights.md` が `URL:` で始まらない。分析せず、報告する
-- `unfetched`: 取得したものが無い。先に `kaggle-fetch` skill で取得し、取得できたら同じ引数で Step 1 をやり直す
+- `unfetched`: 取得したものが無い。先に `kaggle-fetch` skill で取得し、取得できたら同じ引数で Step 1 をやり直す。取得したものに notebook があれば、Step 3 の報告の前に `kaggle-audit` skill を引数なしで実行する
 
 分析するものが無ければ、その旨と、`unchanged` と `trivial` の件数を伝えて終える。
 

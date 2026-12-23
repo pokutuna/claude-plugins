@@ -69,6 +69,7 @@ uv run ${CLAUDE_PLUGIN_ROOT}/skills/kaggle-fetch/scripts/fetch.py --session kagg
   - `kaggle kernels pull -m` で取得したコードのファイルと `kernel-metadata.json`
   - `comments.md`: コメントページの内容
   - `source.md`: 出力を除き、長い行とセルを切り詰めたコード。分析ではこれを読む
+  - `audit.md`: コードの監査の状態と、走査で当たった行。コードは実行しない。当たる行が無ければ `該当なし`、あれば `未監査` と書かれ、`kaggle-audit` skill が判断を書く。コードが変わっていなければ、前の判断を残す
   - `listing.json`: `--listing` があるときだけ。一覧で読んだ版、スコア、votes、コメント数、実行日時と、取得日時。`--listing` が無いときは、前回の `listing.json` を消す
   - ディレクトリは kernel id で探すので、slug が変わっても同じディレクトリに保存する。名前の slug は最初に取得したときのまま
 - 取り直したもので `insights.md` があれば、前回分析した取得からの差分を `changes.diff` に書く。`取得:` の行の違いは含めない。`kaggle-analyze` skill はこれを読んで、変わったところだけを反映する
@@ -77,12 +78,13 @@ uv run ${CLAUDE_PLUGIN_ROOT}/skills/kaggle-fetch/scripts/fetch.py --session kagg
 
 ```json
 {"type": "discussion", "id": 760095, "dir": "kaggle/discussions/760095_...", "changes": 12, "comments": 1, "commentsTruncated": false}
-{"type": "notebook", "ref": "user/slug", "id_no": 145952068, "dir": "kaggle/notebooks/145952068_slug", "absDir": "/path/to/repo/kaggle/notebooks/145952068_slug", "slugChanged": false, "changes": 0, "comments": 0, "commentsTruncated": false}
+{"type": "notebook", "ref": "user/slug", "id_no": 145952068, "dir": "kaggle/notebooks/145952068_slug", "absDir": "/path/to/repo/kaggle/notebooks/145952068_slug", "slugChanged": false, "changes": 0, "audit": "未監査", "comments": 0, "commentsTruncated": false}
 {"target": "https://example.com/x", "error": "..."}
 ```
 
 - `absDir`: `dir` の絶対パス。Step 3 で使う
 - `changes`: `changes.diff` の行数。`0` は内容が前回の分析から変わっていない。`null` は差分を作っていない (`insights.md` が無いか、前回の分析がどの取得をもとにしたか分からない)
+- `audit`: `audit.md` の状態。`未監査`、`要確認`、`問題なし`、`該当なし` のどれか
 - `commentsTruncated`: コメントが 300 件を超えたため読み込みを打ち切った。`comments` は読み込めた件数
 - `error`: その 1 件は取得できていない。他の件は取得できている
 
@@ -111,6 +113,7 @@ kaggle kernels output <ref> -p <absDir>/outputs -o
 - 取得できた件ごとに、`dir` と、コメントの件数
 - `slugChanged`、`commentsTruncated` があった件
 - `changes` が `0` だった件 (内容が変わっていない)
+- `audit` が `未監査` の件数と、`kaggle-audit` skill を引数なしで実行すれば監査できること
 - `--outputs` があれば、件ごとに保存したファイルの名前。`Next page token:` が出た件は、一部だけであること。取得に失敗した件は、そのエラー
 - 失敗した件と `error` の内容。原因の見当がつけば添える (Troubleshooting を参照)
 - リポジトリの `.gitignore` に `.playwright-cli/` が無いとき (`.gitignore` が無いときも含む) は、追加の依頼。playwright-cli が作業ディレクトリに作るログで、成果物ではない。`.gitignore` は自分では作らず、書き換えない

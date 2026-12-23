@@ -1,6 +1,6 @@
 # kaggle-helper
 
-Kaggle のコンペの discussion と公開 notebook を取り込み、分析を `insights.md` に残す Claude Code プラグイン。
+Kaggle のコンペの discussion と公開 notebook を取り込み、分析とコードの監査の結果を残す Claude Code プラグイン。
 
 ## Skills
 
@@ -8,7 +8,9 @@ Kaggle のコンペの discussion と公開 notebook を取り込み、分析を
 |-------|----------|----------|
 | `kaggle-fetch` | 指定した discussion と notebook を取得して保存する。分析はしない。Sonnet の subagent で動く | `kaggle/` 以下の取得したファイル |
 | `kaggle-analyze` | 取得したファイルを読んで分析する。このセッションのモデルで動き、2 件以上なら 1 件ずつ subagent で並列に分析する | `insights.md` |
-| `kaggle-updates` | 開催中のコンペで最近更新されたものを一覧し、未取得と更新ありのものを選んで、`kaggle-fetch` と `kaggle-analyze` を順に呼ぶ | (呼んだ skill が書く) |
+| `kaggle-audit` | 取り込んだ notebook のコードを監査する。引数を渡すと、取り込みを通らない公開のコード (データセットに同梱のソース、GitHub のリポジトリなど) を監査する | `audit.md` (引数を渡したときは結果を返すだけ) |
+| `kaggle-updates` | 開催中のコンペで最近更新されたものを一覧し、未取得と更新ありのものを選んで、`kaggle-fetch`、`kaggle-analyze`、`kaggle-audit` を順に呼ぶ | (呼んだ skill が書く) |
+| `kaggle-changed` | 前回確認したときから `insights.md` が変わった資料を一覧する。確認が済んだら印を進める | `kaggle/reviewed.md` (印を進めたとき) |
 | `meta-kaggle` | 終了済みのコンペの discussion とチームの情報を、Meta Kaggle のデータセットから検索する | `~/.meta-kaggle/` のデータ |
 
 ```
@@ -16,10 +18,12 @@ kaggle-updates ── 一覧して選ぶ
    │
    ├─> kaggle-fetch ──── 取得する ──> discussion.md, source.md など
    │
-   └─> kaggle-analyze ── 分析する ──> insights.md
+   ├─> kaggle-analyze ── 分析する ──> insights.md
+   │
+   └─> kaggle-audit ──── 監査する ──> audit.md
 ```
 
-`kaggle-fetch` と `kaggle-analyze` は単独でも使える。`kaggle-updates` は一覧と選択だけを行い、取得と分析はそれぞれを 1 件ずつ実行したときと同じになる。`kaggle-analyze` に未取得のものを渡すと、先に `kaggle-fetch` で取得する。引数なしで実行すると、分析が済んでいないものをすべて分析する。
+`kaggle-fetch`、`kaggle-analyze`、`kaggle-audit` は単独でも使える。`kaggle-updates` は一覧と選択だけを行い、取得、分析、監査はそれぞれを単独で実行したときと同じになる。`kaggle-analyze` に未取得のものを渡すと、先に `kaggle-fetch` で取得する。引数なしで実行すると、分析が済んでいないものをすべて分析する。
 
 ## 取り直したものの扱い
 
@@ -30,6 +34,31 @@ kaggle-updates ── 一覧して選ぶ
 - 内容が変わっていないものと、分析に影響しない変化だけのものは、`insights.md` の `取得:` 行だけを書き換える。notebook のタイトル、slug、Markdown セルの中の数字だけの変化と、discussion の votes と順位の表示だけの変化は、`kaggle-analyze` のスクリプトが判定して書き換え、分析の subagent を起動しない。コードのセルが 1 行でも変わっていれば、分析に回す
 - `insights.md` の `取得:` 行は、どの取得まで分析したかの記録である。取得したファイルの `取得:` 行と違うものが、分析の対象になる
 
+## コードの監査
+
+公開のコードを手元や Kaggle で実行する前に、明らかに不審なもの (認証情報の読み取り、外部への送信、難読化など) を見つけるための確認である。安全を保証するものではない。
+
+取り込んだ notebook には、分析の `insights.md` とは別に、必ず `audit.md` がある。1 行目に監査の状態と、監査したコードのハッシュが書かれている。
+
+- `未監査`: 当たった行があり、まだ判断していない
+- `要確認`: 不審なものがある。理由は `## 判断` の節にある
+- `問題なし`: 当たった行を判断し、不審なものが無かった
+- `該当なし`: 走査で当たった行が無かった
+
+`kaggle-fetch` が取得のたびにコードを走査して `audit.md` を書き、`kaggle-updates` が取り込みの最後に `kaggle-audit` を呼んで、`未監査` をすべて判断する。`audit.md` の無い古い notebook や、コードが変わった notebook も `未監査` として拾うので、監査していないものが混ざったまま残らない。Markdown セルや出力だけの変化では、やり直さない。
+
+`kaggle-fetch` を単独で使ったときは、`/kaggle-audit` を引数なしで実行すれば、`未監査` のものがまとめて監査される。
+
+## 変わった資料をまとめて確認する
+
+取り込みは 1 日に何度も行い、読むのは後でまとめて、という使い方のために、`kaggle-changed` がある。どの commit の `insights.md` まで確認したかを `kaggle/reviewed.md` に印として残し、それより後に変わった資料だけを一覧する。
+
+- 印が動くのは、確認が済んだと伝えたときだけである。一覧を出しただけでは動かない
+- 内容の変わらない取り直しは、変化に数えない
+- 比べるのは commit 済みのものだけなので、`kaggle/` を git で管理している必要がある。まだ commit していない変更は、commit した後の一覧に出る
+
+一覧した資料をどう使うか (アイデアの記録に反映するなど) は、この plugin では決めない。リポジトリの skill から呼ぶときは、`--mark <ファイル>` で用途ごとに別の印を持てる。
+
 ## 使い方
 
 ```
@@ -38,6 +67,9 @@ kaggle-updates ── 一覧して選ぶ
 /kaggle-updates 2026-11-24T09:00           # 指定した日時以降の更新を取り込む
 /kaggle-fetch https://www.kaggle.com/code/<user>/<slug>
 /kaggle-analyze                            # 未分析のものをまとめて分析する
+/kaggle-audit                              # 取り込んだ notebook のうち、未監査のものを監査する
+/kaggle-audit vendor/some-solver           # 持ち込んだコードを、実行する前に監査する
+/kaggle-changed                            # 前回の確認から変わった資料を一覧する
 /meta-kaggle                               # 終了済みのコンペの上位解法を調べる
 ```
 
@@ -66,6 +98,7 @@ kaggle-updates ── 一覧して選ぶ
 ```
 kaggle/
   kaggle-helper.md         # 手元の状況。ユーザーが書く。無くてもよい
+  reviewed.md              # どこまで確認したかの印。kaggle-changed で印を進めると書かれる
   discussions/<ID>_<タイトル>/
     discussion.md          # 本文とコメント
     insights.md            # 分析
@@ -75,6 +108,7 @@ kaggle/
     kernel-metadata.json   # kernel id とデータソース
     source.md              # 出力を除き、長い行とセルを切り詰めたコード
     comments.md            # コメント
+    audit.md               # コードの監査の状態、判断、走査で当たった行
     listing.json           # kaggle-updates の一覧で読んだ版、スコア、実行日時
     outputs/               # 実行の出力とログ。--outputs を付けたときだけ (git 管理外)
     insights.md            # 分析
