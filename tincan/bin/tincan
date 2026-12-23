@@ -76,7 +76,11 @@ class Error(Exception):
 
 
 def connect():
-    HOME.mkdir(parents=True, exist_ok=True)
+    # 会話の全文が入るので、本人だけが読めるようにする。WAL のファイルは DB の権限を引き継ぐ
+    HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    DB.touch(mode=0o600)
+    if DB.stat().st_mode & 0o077:
+        DB.chmod(0o600)
     db = sqlite3.connect(str(DB), timeout=10, isolation_level=None)
     db.row_factory = sqlite3.Row
     for retry in range(100):  # 作成直後の DB を同時に WAL へ切り替えると、timeout を待たずに失敗する
@@ -165,6 +169,10 @@ def members(db, room):
     return db.execute("SELECT * FROM members WHERE room = ? ORDER BY rowid", (room,)).fetchall()
 
 
+def name_taken(db, room, name, session_id):
+    return any(is_active(m) and m["name"] == name and m["session_id"] != session_id for m in members(db, room))
+
+
 def label(m):
     return f"{m['id']} ({m['name']})" if m["name"] else m["id"]
 
@@ -192,6 +200,14 @@ def fail_open(db, m, reason, only=None):
         if only is None or q["id"] == only:
             insert(db, m["room"], m["id"], q["sender"], "error", f"{m['id']} は回答できませんでした: {reason}", q["id"])
             db.execute("UPDATE messages SET delivered_at = COALESCE(delivered_at, ?) WHERE id = ?", (time.time(), q["id"]))
+
+
+def fail_if_gone(db, room, recipient):
+    """recipient のセッションが終了していれば、回答していない質問に理由を返す。"""
+    with tx(db):
+        m = get_member(db, room, recipient)
+        if state_of(m) == "gone":
+            fail_open(db, m, "セッションが終了しています")
 
 
 # --- 参加と退出 ---
@@ -262,13 +278,17 @@ def cmd_join(db, args):
             if len(near) > 1:
                 raise Error(f"参加できるルームが複数あります。ユーザーに選んでもらい、名前を指定して join してください\n\n{format_rooms(near)}")
             room = near[0][1] if near else default_room(db, worktree, repo)
-        if args.name and any(is_active(m) and m["name"] == args.name and m["session_id"] != sid for m in members(db, room)):
+        if args.name and name_taken(db, room, args.name, sid):
             raise Error(f"{args.name} は {room} の別のメンバーが使っています")
 
         db.execute("INSERT OR IGNORE INTO rooms VALUES (?, ?)", (room, time.time()))
         old = db.execute("SELECT * FROM members WHERE room = ? AND session_id = ?", (room, sid)).fetchone()
+        lost = None
         if old:
-            update(db, old, joined=1, name=args.name or old["name"], state="working", pid=None, cwd=cwd, worktree=worktree, repo=repo)
+            name = args.name or old["name"]
+            if name and name_taken(db, room, name, sid):
+                lost, name = name, None
+            update(db, old, joined=1, name=name, state="working", pid=None, cwd=cwd, worktree=worktree, repo=repo)
         else:
             number = db.execute("SELECT COUNT(*) FROM members WHERE room = ?", (room,)).fetchone()[0] + 1
             db.execute(
@@ -277,6 +297,8 @@ def cmd_join(db, args):
             )
         me = member_of(db, sid)
         update(db, me, seen=last_id(db))
+    if lost:
+        print(f"注意: 以前の名前 {lost} は別のメンバーが使っているので、名前なしで参加しました。名前を付けるには、別の名前を指定して join してください\n")
     print(guide(db, me, [f for f in find_rooms(db, worktree, repo) if f[1] != room and f[0] < 2]))
 
 
@@ -400,6 +422,7 @@ def cmd_ask(db, args):
     to = resolve(db, room, args.to, me)
     check_listening(db, to)
     with tx(db):
+        to = resolve(db, room, to["id"], me)  # 確認している間に退出したかもしれない
         if me and args.wait and waits_for(db, room, to["id"], me["id"]):
             raise Error(f"{label(to)} はあなたの回答を待っているので、待つと互いに進めません。--wait を外して送り、ターンを終えてください。自分宛の質問も回答も、ターンが終わると届きます")
         qid = insert(db, room, sender, to["id"], "question", body, parent=me["answering"] if me else None)
@@ -470,9 +493,7 @@ def wait_answer(db, room, sender, to, qid, timeout, later):
                 beat = now + HEARTBEAT
                 with tx(db):
                     db.execute("UPDATE messages SET waiting_until = ? WHERE id = ?", (now + WAIT_TTL, qid))
-                    current = get_member(db, room, to["id"])
-                    if state_of(current) == "gone":
-                        fail_open(db, current, "セッションが終了しています")
+                fail_if_gone(db, room, to["id"])
             time.sleep(POLL)
     finally:
         with tx(db):
@@ -530,6 +551,8 @@ def cmd_hook(db, data):
         m = member_of(db, data["session_id"])
         if not m:
             return
+        if m["name"] and not is_active(m) and name_taken(db, m["room"], m["name"], m["session_id"]):
+            place["name"] = None  # 終了していた間に、別のメンバーがこの名前を使い始めた
         update(db, m, pid=pid, **place)
         if event == "SessionStart":
             # compact はターンの途中でも届くので、状態を変えない
@@ -636,6 +659,7 @@ def deliver(db, m, pid, event):
     with tx(db):
         update(db, m, listener=os.getpid())
     resuming = event == "SessionStart"  # cmd_hook が再開を記録するまでは、前回の終了状態が残っている
+    beat, retry = 0, 1
     while True:
         now = get_member(db, m["room"], m["id"])
         if not now["joined"] or now["listener"] != os.getpid() or not alive(pid):
@@ -644,19 +668,35 @@ def deliver(db, m, pid, event):
             resuming = False
         elif not resuming:
             return 0
+        if time.time() > beat:
+            beat = time.time() + HEARTBEAT
+            for q in db.execute(f"SELECT DISTINCT recipient FROM messages WHERE room = ? AND sender = ? AND {OPEN}", (m["room"], m["id"])).fetchall():
+                fail_if_gone(db, m["room"], q["recipient"])
         msg, posts = claim(db, m)
         if msg and m["kind"] == "claude":
             print(render(db, msg, posts), file=sys.stderr)
             return 2
         if msg:
-            r = subprocess.run(["codex", "queue", "--thread", m["session_id"], "--message", render(db, msg, posts)],
-                               capture_output=True, text=True)
-            if r.returncode != 0:
+            error = codex_queue(m["session_id"], render(db, msg, posts))
+            if error is not None:
                 with tx(db):
                     if msg["type"] == "question":
-                        fail_open(db, m, f"codex queue が失敗しました: {r.stderr.strip()}", msg["id"])
-                    update(db, m, state="idle")
+                        fail_open(db, m, f"codex queue が失敗しました: {error}", msg["id"])
+                    else:
+                        db.execute("UPDATE messages SET delivered_at = NULL WHERE id = ?", (msg["id"],))
+                    update(db, m, state="idle", seen=now["seen"])
+                time.sleep(retry)
+                retry = min(retry * 2, 60)
         time.sleep(POLL)
+
+
+def codex_queue(session_id, text):
+    """Codex のセッションに text を送る。失敗したら理由を返す。"""
+    try:
+        r = subprocess.run(["codex", "queue", "--thread", session_id, "--message", text], capture_output=True, text=True)
+    except OSError as e:
+        return str(e)
+    return r.stderr.strip() if r.returncode != 0 else None
 
 
 def run_hook(command, data=None):

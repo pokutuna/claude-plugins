@@ -20,7 +20,12 @@ class Base(unittest.TestCase):
         self.addCleanup(self.stop)
         fake = self.tmp / "path"
         fake.mkdir()
-        (fake / "codex").write_text(f'#!/bin/sh\nprintf "%s" "$5" > "{self.tmp}/queued.tmp" && mv "{self.tmp}/queued.tmp" "{self.tmp}/queued"\n')
+        # codex queue の代わり。broken がある間は失敗し、なければ本文を queued に書く
+        (fake / "codex").write_text(f"""#!/bin/sh
+cd "{self.tmp}"
+if [ -e broken ]; then touch failed; exit 1; fi
+printf "%s" "$5" > queued.tmp && mv queued.tmp queued
+""")
         (fake / "codex").chmod(0o755)
         self.path = f"{fake}:{os.environ['PATH']}"
         self.repo = self.git_repo("proj")
@@ -80,6 +85,18 @@ class Base(unittest.TestCase):
         self.hook(sid, "UserPromptSubmit", prompt=delivered)
         return self.idle(sid, last_assistant_message=body)
 
+    def agent_that_ran_hook(self, sid, event):
+        """hook を 1 回実行したまま動き続ける、エージェント本体の代わりのプロセス。"""
+        shell = self.tmp / "path" / "codex-agent"
+        shell.symlink_to("/bin/bash")
+        data = json.dumps({"session_id": sid, "hook_event_name": event, "cwd": str(self.repo)})
+        p = subprocess.Popen([str(shell), "-c", 'printf %s "$1" | "$0" hook; echo done; read _', BIN, data],
+                             env=self.env(None), text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.procs.append(p)
+        self.addCleanup(p.kill)
+        self.assertEqual(p.stdout.readline(), "done\n")
+        return p
+
     def received(self, listener):
         """待ち受けに届いたメッセージを返す。"""
         self.assertEqual(listener.wait(10), 2)
@@ -137,6 +154,22 @@ class JoinTest(Base):
         self.run_as("A", "leave")
         self.run_as("B", "join", "r", "reviewer")
         self.assertIn("claude-1", self.run_as("A", "join", "r", "lead").stdout)
+
+    def test_rejoining_does_not_take_back_a_name_now_in_use(self):
+        self.run_as("A", "join", "r", "reviewer")
+        self.run_as("A", "leave")
+        self.run_as("B", "join", "r", "reviewer")
+        self.assertIn("reviewer は別のメンバーが使っている", self.run_as("A", "join", "r").stdout)
+        self.assertEqual(self.run_as("A", "members").stdout.count("(reviewer)"), 1)
+
+    def test_resumed_session_does_not_take_back_a_name_now_in_use(self):
+        self.run_as("A", "join", "r", "reviewer")
+        self.hook("A", "SessionEnd")
+        self.run_as("B", "join", "r", "reviewer")
+        self.hook("A", "SessionStart", source="resume")
+        out = self.run_as("B", "members").stdout
+        self.assertIn("claude-1  idle", out)
+        self.assertIn("claude-2 (reviewer)", out)
 
     def test_warns_about_members_of_another_repo(self):
         other = self.git_repo("other")
@@ -345,6 +378,27 @@ class AskTest(Base):
         self.assertEqual(ask.wait(10), 1)
         self.assertIn("退出しました", ask.stdout.read())
 
+    def test_dead_recipient_is_reported_to_an_asker_who_did_not_wait(self):
+        agent = self.agent_that_ran_hook("B", "Stop")
+        to_b = self.hook("B", "Stop", "listen")
+        self.run_as("A", "ask", "reviewer", "調べて")
+        self.received(to_b)
+        to_a = self.idle("A")
+        agent.kill()
+        agent.wait(5)
+        self.assertIn("セッションが終了しています", self.received(to_a))
+
+    def test_recipient_leaving_while_the_question_is_saved_is_an_error(self):
+        db = sqlite3.connect(self.tmp / "home" / "tincan.db", isolation_level=None)
+        db.execute("BEGIN IMMEDIATE")
+        ask = self.popen("A", "ask", "reviewer", "いる?")  # 宛先を確かめたあと、保存の前で待たされる
+        time.sleep(1)
+        db.execute("UPDATE members SET joined = 0 WHERE name = 'reviewer'")
+        db.execute("COMMIT")
+        db.close()
+        self.assertEqual(ask.wait(10), 1)
+        self.assertIn("参加中のメンバーにいません", ask.stderr.read())
+
     def test_new_listener_replaces_the_old_one(self):
         old = self.idle("B")
         time.sleep(0.5)
@@ -392,6 +446,22 @@ class AskTest(Base):
         self.run_as("C", "leave", codex=True)
         self.assertNoHookError()
 
+    def test_answer_and_posts_survive_a_failed_codex_queue(self):
+        self.run_as("C", "join", "r", "cx", codex=True)
+        self.run_as("C", "ask", "claude-1", "キー名は?", codex=True)
+        self.run_as("B", "post", "締め切りは金曜")
+        delivered = self.received(self.idle("A"))
+        (self.tmp / "broken").touch()
+        self.idle("C")
+        self.answer("A", delivered, "name です")
+        self.until((self.tmp / "failed").exists)
+        (self.tmp / "broken").unlink()
+        self.until((self.tmp / "queued").exists)
+        queued = (self.tmp / "queued").read_text()
+        self.assertIn("name です", queued)
+        self.assertIn("締め切りは金曜", queued)
+        self.run_as("C", "leave", codex=True)
+
     def test_leaving_before_the_listener_starts_is_not_an_error(self):
         self.run_as("B", "leave")
         self.assertEqual(self.popen(None, "deliver", "B", str(os.getpid()), "Stop").wait(10), 0)
@@ -406,6 +476,18 @@ class AskTest(Base):
 
 
 class DatabaseTest(Base):
+    def test_only_the_owner_can_read_the_messages(self):
+        self.run_as("A", "join")
+        home = self.tmp / "home"
+        self.assertEqual([oct(p.stat().st_mode & 0o777) for p in (home, home / "tincan.db")], ["0o700", "0o600"])
+
+    def test_existing_readable_db_becomes_private(self):
+        self.run_as("A", "join")
+        db = self.tmp / "home" / "tincan.db"
+        db.chmod(0o644)
+        self.run_as("A", "members")
+        self.assertEqual(oct(db.stat().st_mode & 0o777), "0o600")
+
     def test_connects_while_another_process_writes_new_db(self):
         home = self.tmp / "home"
         home.mkdir(exist_ok=True)
