@@ -31,6 +31,9 @@ def build(plugin: str, interfaces: dict) -> dict:
     out["repository"] = "https://github.com/pokutuna/claude-plugins"
     out["license"] = "MIT"
     out["skills"] = "./skills/"
+    # Claude Code's hooks/hooks.json may use fields and events Codex lacks, so Codex hooks live in their own file.
+    if (ROOT / plugin / "hooks" / "codex.json").exists():
+        out["hooks"] = "./hooks/codex.json"
     out["interface"] = interfaces[plugin]
     return out
 

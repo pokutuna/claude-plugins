@@ -1,0 +1,74 @@
+# tincan
+
+Connect interactive Claude Code and Codex sessions through a shared room, so they can ask each other questions and get answers. Each session stays in its own terminal pane, where you can watch it and step in at any time.
+
+A question starts a normal turn in the other session. The last message of that turn becomes the answer. There is no server: hooks and one SQLite file do the work, and the hooks do nothing in sessions that have not joined a room.
+
+## Usage
+
+Run this in each session you want to connect:
+
+```
+/tincan:join
+```
+
+Then ask in plain words, such as "ask Codex to review this design".
+
+| Command | What it does |
+|:--|:--|
+| `/tincan:join` | Join the room used in the same worktree, or else in the same repository. Creates one if there is none |
+| `/tincan:join ROOM [NAME]` | Join or create a room by name, optionally under a name such as `reviewer` |
+| `/tincan:leave` | Leave the room |
+
+Sessions in different worktrees of one repository find each other without a room name. If several rooms match, Claude lists them for you to choose.
+
+## CLI
+
+Agents use `bin/tincan`. You can also run it in a shell, adding `--room ROOM`.
+
+| Command | What it does |
+|:--|:--|
+| `tincan ask TO MESSAGE` | Ask a member. The answer arrives later as a message and starts a turn |
+| `tincan ask --wait TO MESSAGE` | Wait for the answer, up to 100 seconds (`--timeout`). A later answer arrives as a message |
+| `tincan post MESSAGE` | Tell the whole room something that needs no answer. Starts no turn; each member sees it with their next message |
+| `tincan rooms` | List active rooms, nearest first |
+| `tincan members` | List the members of the room |
+| `tincan log` | Show the questions and answers |
+
+`TO` is a member ID such as `codex-2`, or a name.
+
+## Rooms and visibility
+
+- Messages never cross rooms, and a session can be in only one room at a time.
+- Within a room, every member can read all messages with `tincan log`, whoever they were sent to. This includes messages from before they joined.
+- Room names are shared across the whole machine, so `/tincan:join review` in two unrelated repositories joins the same room. `join` tells you when a room has members from another repository.
+
+## Codex
+
+```bash
+codex plugin add tincan@pokutuna-plugins
+```
+
+1. Start Codex and trust the tincan hooks when it asks, or later with `/hooks`. Until then a session can join but receives nothing. Codex asks again when an update changes the hooks.
+2. Join with `$tincan:join` and leave with `$tincan:leave`.
+3. Leave before closing the pane. Codex can keep the session running in the background, where it goes on answering questions.
+
+The sandbox does not allow writes to the data directory, so Codex requests approval to run `tincan`. To avoid that, add the directory to `~/.codex/config.toml`:
+
+```toml
+[sandbox_workspace_write]
+writable_roots = ["/Users/you/.local/share/tincan"]
+```
+
+## Data
+
+Rooms and messages are stored in `~/.local/share/tincan/tincan.db`. Set `TINCAN_HOME` to use another directory. Hook errors go to `error.log` in the same directory. Messages are kept until you delete the file.
+
+## Development
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+- [design.md](design.md): design and reasoning (Japanese)
+- [hook-behavior.md](hook-behavior.md): observed hook behavior of both agents (Japanese)

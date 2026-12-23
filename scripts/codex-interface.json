@@ -209,5 +209,15 @@
     "capabilities": ["Read", "Write"],
     "defaultPrompt": ["Review the UI text in this dialog"],
     "brandColor": "#2E7D6B"
+  },
+  "tincan": {
+    "displayName": "tincan",
+    "shortDescription": "Connect Claude Code and Codex sessions",
+    "longDescription": "対話中の Claude Code と Codex のセッションをルームでつなぎ、互いに質問して回答を受け取る",
+    "developerName": "pokutuna",
+    "category": "Developer Tools",
+    "capabilities": ["Read", "Write"],
+    "defaultPrompt": ["Join the tincan room for this repository"],
+    "brandColor": "#008080"
   }
 }

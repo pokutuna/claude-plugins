@@ -25,9 +25,12 @@ so the OpenAI Codex CLI can load them. Codex reads that manifest and shares the 
 - Leave `${CLAUDE_PLUGIN_ROOT}` in SKILL.md as-is. Codex lists each SKILL.md by absolute
   path in its prompt, so the model resolves the placeholder against the directory it read
   the skill from. Skills need no Codex-specific rewriting.
-- Skip plugins whose value is a Claude Code mechanism Codex lacks: hooks-driven plugins,
-  and anything depending on `CLAUDE_SESSION_ID` or `.claude/settings.json`. Codex's
-  validator rejects a `hooks` field outright.
+- Skip plugins whose value is a Claude Code mechanism Codex lacks, such as hook events or
+  fields it does not support, `CLAUDE_SESSION_ID`, or `.claude/settings.json`.
+- Codex can load hooks bundled in a plugin (checked with codex-cli 0.179.0). Put them in
+  `<plugin>/hooks/codex.json`, separate from Claude Code's `hooks/hooks.json`; the
+  generator then adds the `hooks` field to the manifest. Users must trust the hooks in
+  Codex before they run.
 - `.agents/plugins/marketplace.json` is the Codex marketplace. Keep its entries in sync
   with the plugins that have a `.codex-plugin/`.
 - Which plugins are actually installed into Codex is a local choice, not a repo one — it

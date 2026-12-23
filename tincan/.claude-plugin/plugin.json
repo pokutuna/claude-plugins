@@ -1,0 +1,17 @@
+{
+  "name": "tincan",
+  "version": "0.1.0",
+  "description": "Connect interactive Claude Code and Codex sessions through shared rooms, so they can ask each other questions and get answers.",
+  "author": {
+    "name": "pokutuna"
+  },
+  "homepage": "https://github.com/pokutuna/claude-plugins/tree/main/tincan",
+  "license": "MIT",
+  "keywords": [
+    "codex",
+    "multi-agent",
+    "messaging",
+    "session",
+    "hooks"
+  ]
+}

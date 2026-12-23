@@ -187,6 +187,12 @@
       "description": "Track GitHub Issues with Issue:owner/repo#N references left in code and docs — create, list, work on, and close",
       "source": "./simple-gh-issues",
       "homepage": "https://github.com/pokutuna/claude-plugins/tree/main/simple-gh-issues"
+    },
+    {
+      "name": "tincan",
+      "description": "Connect interactive Claude Code and Codex sessions through shared rooms, so they can ask each other questions and get answers",
+      "source": "./tincan",
+      "homepage": "https://github.com/pokutuna/claude-plugins/tree/main/tincan"
     }
   ]
 }

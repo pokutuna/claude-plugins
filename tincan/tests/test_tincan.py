@@ -1,0 +1,414 @@
+"""python3 -m unittest discover -s tincan/tests"""
+import json
+import os
+import pathlib
+import sqlite3
+import subprocess
+import tempfile
+import time
+import unittest
+
+BIN = str(pathlib.Path(__file__).resolve().parent.parent / "bin" / "tincan")
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = pathlib.Path(os.path.realpath(self._tmp.name))
+        self.procs = []
+        self.addCleanup(self.stop)
+        fake = self.tmp / "path"
+        fake.mkdir()
+        (fake / "codex").write_text(f'#!/bin/sh\nprintf "%s" "$5" > "{self.tmp}/queued.tmp" && mv "{self.tmp}/queued.tmp" "{self.tmp}/queued"\n')
+        (fake / "codex").chmod(0o755)
+        self.path = f"{fake}:{os.environ['PATH']}"
+        self.repo = self.git_repo("proj")
+
+    def stop(self):
+        for sid in ("A", "B", "C", "D"):
+            self.run_as(sid, "leave", check=False)
+        for p in self.procs:
+            p.wait(5)
+            for f in (p.stdin, p.stdout, p.stderr):
+                f and f.close()
+
+    def git_repo(self, name):
+        d = self.tmp / name
+        d.mkdir()
+        self.git(d, "init", "-q")
+        self.git(d, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x")
+        return d
+
+    def git(self, cwd, *args):
+        subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+    def env(self, sid, codex=False):
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")}
+        env.update(TINCAN_HOME=str(self.tmp / "home"), PATH=self.path)
+        if sid:
+            env["CODEX_THREAD_ID" if codex else "CLAUDE_CODE_SESSION_ID"] = sid
+        return env
+
+    def popen(self, sid, *args, cwd=None, codex=False):
+        p = subprocess.Popen([BIN, *args], cwd=cwd or self.repo, env=self.env(sid, codex), text=True,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.procs.append(p)
+        return p
+
+    def run_as(self, sid, *args, cwd=None, codex=False, check=True):
+        r = subprocess.run([BIN, *args], cwd=cwd or self.repo, env=self.env(sid, codex), text=True, capture_output=True, timeout=30)
+        if check:
+            self.assertEqual(r.returncode, 0, r.stderr)
+        return r
+
+    def hook(self, sid, event, command="hook", **data):
+        p = self.popen(None, command)
+        p.stdin.write(json.dumps({"session_id": sid, "hook_event_name": event, "cwd": str(self.repo), **data}))
+        p.stdin.close()
+        p.stdin = None
+        if command == "hook":
+            self.assertEqual(p.wait(10), 0)
+        return p
+
+    def idle(self, sid, **data):
+        """ターンを終え、待ち受けを始める。"""
+        self.hook(sid, "Stop", **data)
+        return self.hook(sid, "Stop", "listen")
+
+    def answer(self, sid, delivered, body):
+        self.hook(sid, "UserPromptSubmit", prompt=delivered)
+        return self.idle(sid, last_assistant_message=body)
+
+    def until(self, cond, message="timeout"):
+        end = time.time() + 15
+        while time.time() < end:
+            if cond():
+                return
+            time.sleep(0.1)
+        self.fail(message)
+
+    def assertNoHookError(self):
+        log = self.tmp / "home" / "error.log"
+        self.assertFalse(log.exists(), log.exists() and log.read_text())
+
+
+class JoinTest(Base):
+    def test_join_without_name_finds_room_across_worktrees(self):
+        other = self.tmp / "proj-feature"
+        self.git(self.repo, "worktree", "add", "-q", str(other))
+        self.assertIn("ルーム proj に claude-1", self.run_as("A", "join").stdout)
+        self.assertIn("[同じリポジトリ]", self.run_as("B", "rooms", cwd=other).stdout)
+        self.assertIn("ルーム proj に codex-2", self.run_as("B", "join", cwd=other, codex=True).stdout)
+
+    def test_same_worktree_is_preferred_over_same_repo(self):
+        other = self.tmp / "proj-feature"
+        self.git(self.repo, "worktree", "add", "-q", str(other))
+        self.run_as("A", "join", "main-room")
+        self.run_as("B", "join", "feature-room", cwd=other)
+        out = self.run_as("C", "join", cwd=other).stdout
+        self.assertIn("ルーム feature-room に claude-2", out)
+        self.assertIn("main-room  [同じリポジトリ]", out)
+
+    def test_several_candidates_are_listed_without_joining(self):
+        self.run_as("A", "join", "one")
+        self.run_as("B", "join", "two")
+        r = self.run_as("C", "join", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("one", r.stderr)
+        self.assertIn("two", r.stderr)
+        self.assertIn("どのルームにも", self.run_as("C", "leave", check=False).stderr)
+
+    def test_unrelated_repo_gets_its_own_room(self):
+        (self.tmp / "x").mkdir()
+        same_name = self.git_repo("x/proj")
+        self.run_as("A", "join")
+        self.assertIn("ルーム proj-2 に", self.run_as("B", "join", cwd=same_name).stdout)
+
+    def test_rejoin_keeps_id_and_left_name_is_reusable(self):
+        self.run_as("A", "join", "r", "reviewer")
+        self.assertIn("使っています", self.run_as("B", "join", "r", "reviewer", check=False).stderr)
+        self.run_as("B", "join", "r")
+        self.run_as("A", "leave")
+        self.run_as("B", "join", "r", "reviewer")
+        self.assertIn("claude-1", self.run_as("A", "join", "r", "lead").stdout)
+
+
+    def test_warns_about_members_of_another_repo(self):
+        other = self.git_repo("other")
+        self.assertNotIn("別のリポジトリ", self.run_as("A", "join", "review").stdout)
+        self.assertNotIn("別のリポジトリ", self.run_as("B", "join", "review").stdout)
+        self.assertIn("別のリポジトリのメンバーがいます: claude-1, claude-2", self.run_as("C", "join", "review", cwd=other).stdout)
+
+
+class RoomIsolationTest(Base):
+    def test_rooms_do_not_share_messages(self):
+        for sid, room, name in (("A", "r1", "lead"), ("B", "r1", "reviewer"), ("C", "r2", "lead"), ("D", "r2", "reviewer")):
+            self.run_as(sid, "join", room, name)
+        to_b, to_d = self.idle("B"), self.idle("D")
+        self.run_as("A", "post", "r1 の連絡")
+        self.run_as("C", "post", "r2 の連絡")
+        self.run_as("C", "ask", "reviewer", "r2 の質問")
+        self.assertEqual(to_d.wait(10), 2)
+        delivered = to_d.stderr.read()
+        self.assertIn("r2 の連絡", delivered)
+        self.assertNotIn("r1", delivered)
+        time.sleep(1)
+        self.assertIsNone(to_b.poll())
+        self.assertNotIn("r2", self.run_as("A", "log").stdout)
+        self.assertNotIn("r1", self.run_as("C", "log").stdout)
+        self.assertEqual(self.run_as("A", "log", "--room", "r2", check=False).returncode, 1)
+        self.assertNotIn("claude-3", self.run_as("A", "members").stdout)
+
+
+class AskTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.run_as("A", "join", "r")
+        self.run_as("B", "join", "r", "reviewer")
+
+    def test_waiting_ask_gets_the_last_message_of_the_turn(self):
+        listener = self.idle("B")
+        ask = self.popen("A", "ask", "--wait", "reviewer", "穴は?")
+        self.assertEqual(listener.wait(10), 2)
+        delivered = listener.stderr.read()
+        self.assertIn("claude-1 からの質問", delivered)
+        self.answer("B", f"<task-notification>{delivered}</task-notification>", "ない")
+        self.assertEqual(ask.wait(10), 0)
+        self.assertEqual(ask.stdout.read(), "ない\n")
+        self.assertNoHookError()
+
+    def test_answer_wakes_the_asker_and_is_not_sent_back(self):
+        to_b = self.idle("B")
+        self.run_as("A", "ask", "reviewer", "調べて")
+        self.assertEqual(to_b.wait(10), 2)
+        to_a = self.idle("A")
+        self.answer("B", to_b.stderr.read(), "調べた")
+        self.assertEqual(to_a.wait(10), 2)
+        delivered = to_a.stderr.read()
+        self.assertIn("claude-2 (reviewer) からの回答 (#1 への返信)", delivered)
+        self.answer("A", delivered, "了解")
+        self.assertNotIn("了解", self.run_as("A", "log").stdout)
+
+    def test_log_marks_questions_not_yet_delivered_to_the_reader(self):
+        self.run_as("A", "ask", "reviewer", "q1")
+        self.assertIn("未配達", self.run_as("B", "log").stdout)
+        self.assertNotIn("未配達", self.run_as("A", "log").stdout)
+        self.assertEqual(self.idle("B").wait(10), 2)
+        self.assertNotIn("未配達", self.run_as("B", "log").stdout)
+
+    def test_post_starts_no_turn_and_comes_with_the_next_message(self):
+        to_b = self.idle("B")
+        self.run_as("A", "post", "キー名は name に決めた")
+        self.run_as("B", "post", "B 自身の連絡")
+        time.sleep(1)
+        self.assertIsNone(to_b.poll())
+        self.run_as("A", "ask", "reviewer", "q1")
+        self.assertEqual(to_b.wait(10), 2)
+        first = to_b.stderr.read()
+        self.assertIn("- claude-1: キー名は name に決めた", first)
+        self.assertNotIn("B 自身の連絡", first)
+        to_b = self.answer("B", first, "a1")
+        self.run_as("A", "ask", "reviewer", "q2")
+        self.assertEqual(to_b.wait(10), 2)
+        self.assertNotIn("キー名", to_b.stderr.read())
+
+    def test_quoted_number_is_not_taken_as_the_question(self):
+        to_b = self.idle("B")
+        self.run_as("A", "ask", "reviewer", "q1")
+        self.assertEqual(to_b.wait(10), 2)
+        self.hook("B", "UserPromptSubmit", prompt=to_b.stderr.read())
+        self.run_as("B", "ask", "claude-1", "back")
+        self.idle("B", last_assistant_message="確認中")
+        self.hook("B", "UserPromptSubmit", prompt="[tincan #99] の件と [tincan #1] の件")
+        self.idle("B", last_assistant_message="無関係な返答")
+        self.assertNotIn("無関係な返答", self.run_as("A", "log").stdout)
+
+    def test_answer_is_held_until_the_question_back_is_answered(self):
+        to_b = self.idle("B")
+        self.run_as("A", "ask", "reviewer", "紹介文を書いて")
+        self.assertEqual(to_b.wait(10), 2)
+        self.hook("B", "UserPromptSubmit", prompt=to_b.stderr.read())
+        self.run_as("B", "ask", "claude-1", "製品名は?")
+        to_b = self.idle("B", last_assistant_message="確認中")
+        to_a = self.idle("A")
+        self.assertEqual(to_a.wait(10), 2)
+        asked = to_a.stderr.read()
+        self.assertIn("製品名は?", asked)
+        to_a = self.answer("A", asked, "ミズナラ帳")
+        self.assertEqual(to_b.wait(10), 2)
+        self.answer("B", to_b.stderr.read(), "ミズナラ帳で書こう")
+        self.assertEqual(to_a.wait(10), 2)
+        self.assertIn("ミズナラ帳で書こう", to_a.stderr.read())
+        self.assertNotIn("確認中", self.run_as("A", "log").stdout)
+
+    def test_held_answer_resumes_when_the_question_back_fails(self):
+        self.run_as("C", "join", "r")
+        to_b = self.idle("B")
+        self.run_as("A", "ask", "reviewer", "調べて")
+        self.assertEqual(to_b.wait(10), 2)
+        self.hook("B", "UserPromptSubmit", prompt=to_b.stderr.read())
+        self.run_as("B", "ask", "claude-3", "知ってる?")
+        to_b = self.idle("B", last_assistant_message="確認中")
+        self.run_as("C", "leave")
+        self.assertEqual(to_b.wait(10), 2)
+        to_a = self.idle("A")
+        self.answer("B", to_b.stderr.read(), "わからなかった")
+        self.assertEqual(to_a.wait(10), 2)
+        self.assertIn("わからなかった", to_a.stderr.read())
+
+    def test_waiting_ask_returns_when_asked_back(self):
+        to_b = self.idle("B")
+        ask = self.popen("A", "ask", "--wait", "reviewer", "紹介文を書いて")
+        self.assertEqual(to_b.wait(10), 2)
+        self.hook("B", "UserPromptSubmit", prompt=to_b.stderr.read())
+        self.run_as("B", "ask", "claude-1", "製品名は?")
+        self.assertIn("質問 #2 が届いています", ask.communicate(timeout=10)[0])
+
+    def test_timed_out_ask_is_delivered_later(self):
+        to_b = self.idle("B")
+        self.assertIn("取り消していません", self.run_as("A", "ask", "--wait", "--timeout", "1", "reviewer", "遅い?").stdout)
+        self.assertEqual(to_b.wait(10), 2)
+        to_a = self.idle("A")
+        self.answer("B", to_b.stderr.read(), "遅い")
+        self.assertEqual(to_a.wait(10), 2)
+
+    def test_busy_member_is_not_interrupted(self):
+        listener = self.idle("B")
+        self.hook("B", "UserPromptSubmit", prompt="ユーザーの依頼")
+        self.run_as("A", "ask", "reviewer", "あとで")
+        time.sleep(1)
+        self.assertIsNone(listener.poll())
+        new = self.idle("B", last_assistant_message="ユーザーへの返答")
+        # 前からの待ち受けと新しい待ち受けのどちらが受け取ってもよいが、届くのは 1 回だけ
+        self.until(lambda: 2 in (listener.poll(), new.poll()))
+        time.sleep(1)
+        self.assertNotEqual((listener.poll(), new.poll()), (2, 2))
+        self.assertNotIn("ユーザーへの返答", self.run_as("A", "log").stdout)
+
+    def test_listener_starting_after_the_next_turn_does_not_interrupt_it(self):
+        self.hook("B", "Stop")
+        self.hook("B", "UserPromptSubmit", prompt="たまっていた入力")
+        listener = self.hook("B", "Stop", "listen")
+        self.run_as("A", "ask", "reviewer", "あとで")
+        time.sleep(1)
+        self.assertIsNone(listener.poll())
+
+    def test_listener_starting_after_session_end_exits(self):
+        self.hook("B", "Stop")
+        self.hook("B", "SessionEnd")
+        self.assertEqual(self.hook("B", "Stop", "listen").wait(10), 0)
+
+    def test_mutual_wait_is_rejected(self):
+        listener = self.idle("B")
+        self.popen("A", "ask", "--wait", "reviewer", "先に")
+        self.assertEqual(listener.wait(10), 2)
+        self.hook("B", "UserPromptSubmit", prompt=listener.stderr.read())
+        self.assertIn("互いに進めません", self.run_as("B", "ask", "--wait", "claude-1", "逆に", check=False).stderr)
+        self.run_as("B", "ask", "claude-1", "逆に")
+
+    def test_failures_are_reported_to_the_asker(self):
+        for event in ("Interrupt", "StopFailure", "leave"):
+            with self.subTest(event):
+                self.run_as("B", "join", "r")
+                listener = self.idle("B")
+                ask = self.popen("A", "ask", "--wait", "reviewer", "ねえ")
+                self.assertEqual(listener.wait(10), 2)
+                self.hook("B", "UserPromptSubmit", prompt=listener.stderr.read())
+                self.run_as("B", "leave") if event == "leave" else self.hook("B", event)
+                self.assertEqual(ask.wait(10), 1)
+                self.assertIn("回答できませんでした", ask.stdout.read())
+
+    def test_new_listener_replaces_the_old_one(self):
+        old = self.idle("B")
+        time.sleep(0.5)
+        new = self.idle("B")
+        self.assertEqual(old.wait(10), 0)
+        self.run_as("A", "ask", "reviewer", "だれ?")
+        self.assertEqual(new.wait(10), 2)
+
+    def test_idle_member_without_listener_is_an_error(self):
+        self.hook("B", "Stop")
+        self.assertIn("待ち受けが動いていません", self.run_as("A", "ask", "--wait", "reviewer", "聞こえる?", check=False).stderr)
+
+    def test_session_end_removes_the_member_until_resumed(self):
+        listener = self.idle("B")
+        time.sleep(0.5)
+        self.hook("B", "SessionEnd")
+        self.assertEqual(listener.wait(10), 0)
+        self.assertIn("いません", self.run_as("A", "ask", "--wait", "reviewer", "いる?", check=False).stderr)
+        resumed = self.hook("B", "SessionStart", "listen", source="resume")
+        time.sleep(0.5)
+        self.hook("B", "SessionStart", source="resume")
+        self.run_as("A", "ask", "reviewer", "戻った?")
+        self.assertEqual(resumed.wait(10), 2)
+
+    def test_compaction_keeps_the_question_being_answered(self):
+        listener = self.idle("B")
+        ask = self.popen("A", "ask", "--wait", "reviewer", "長い話")
+        self.assertEqual(listener.wait(10), 2)
+        self.hook("B", "UserPromptSubmit", prompt=listener.stderr.read())
+        self.hook("B", "SessionStart", source="compact")
+        self.idle("B", last_assistant_message="終わり")
+        self.assertEqual(ask.wait(10), 0)
+        self.assertEqual(ask.stdout.read(), "終わり\n")
+
+    def test_codex_member_is_reached_through_queue(self):
+        self.run_as("C", "join", "r", "cx", codex=True)
+        self.assertEqual(self.idle("C").wait(10), 0)  # hook はすぐ戻り、待ち受けは裏で続く
+        ask = self.popen("A", "ask", "--wait", "cx", "Codex?")
+        queued = self.tmp / "queued"
+        self.until(lambda: queued.exists() or ask.poll() is not None)
+        self.assertTrue(queued.exists(), ask.poll() is not None and ask.communicate())
+        self.answer("C", queued.read_text(), "はい")
+        self.assertEqual(ask.wait(10), 0)
+        self.assertEqual(ask.stdout.read(), "はい\n")
+        self.run_as("C", "leave", codex=True)
+        self.assertNoHookError()
+
+    def test_leaving_before_the_listener_starts_is_not_an_error(self):
+        self.run_as("B", "leave")
+        self.assertEqual(self.popen(None, "deliver", "B", str(os.getpid()), "Stop").wait(10), 0)
+        self.assertNoHookError()
+
+    def test_user_can_ask_from_a_shell(self):
+        listener = self.idle("B")
+        self.assertIn("--room", self.run_as(None, "ask", "--wait", "reviewer", "x", check=False).stderr)
+        self.run_as(None, "ask", "--room", "r", "reviewer", "x")
+        self.assertEqual(listener.wait(10), 2)
+        self.assertIn("ユーザー からの質問", listener.stderr.read())
+
+
+class InertTest(Base):
+    def test_warns_until_codex_hook_runs(self):
+        self.run_as("A", "join")
+        self.assertIn("/hooks", self.run_as("B", "join", codex=True).stdout)
+        self.assertIn("/hooks", self.run_as("A", "ask", "codex-2", "q").stderr)
+        self.hook("B", "UserPromptSubmit", prompt="x")
+        self.assertEqual("", self.run_as("A", "ask", "codex-2", "q").stderr)
+
+    def test_connects_while_another_process_writes_new_db(self):
+        home = self.tmp / "home"
+        home.mkdir(exist_ok=True)
+        db = sqlite3.connect(home / "tincan.db", isolation_level=None)
+        db.execute("BEGIN IMMEDIATE")
+        p = self.popen(None, "rooms")
+        time.sleep(0.7)
+        still_waiting = p.poll() is None
+        db.execute("COMMIT")
+        db.close()
+        _, err = p.communicate(timeout=30)
+        self.assertEqual((still_waiting, p.returncode), (True, 0), err)
+
+    def test_hooks_do_nothing_before_joining(self):
+        self.assertEqual(self.hook("A", "Stop", "listen").wait(10), 0)
+        self.assertFalse((self.tmp / "home").exists())
+        self.run_as("B", "join", "r")
+        self.hook("A", "UserPromptSubmit", prompt="x")
+        self.assertEqual(self.hook("A", "Stop", "listen").wait(10), 0)
+        self.assertNotIn("claude-2", self.run_as("B", "members").stdout)
+        self.assertNoHookError()
+
+
+if __name__ == "__main__":
+    unittest.main()
