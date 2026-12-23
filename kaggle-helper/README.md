@@ -10,6 +10,7 @@ Kaggle のコンペの discussion と公開 notebook を取り込み、分析と
 | `kaggle-analyze` | 取得したファイルを読んで分析する。このセッションのモデルで動き、2 件以上なら 1 件ずつ subagent で並列に分析する | `insights.md` |
 | `kaggle-audit` | 取り込みを通らない公開のコード (データセットに同梱のソース、GitHub のリポジトリなど) を、実行する前に監査する | (結果を返すだけ) |
 | `kaggle-updates` | 開催中のコンペで最近更新されたものを一覧し、未取得と更新ありのものを選んで、`kaggle-fetch` と `kaggle-analyze` を順に呼ぶ | (呼んだ skill が書く) |
+| `kaggle-changed` | 前回確認したときから `insights.md` が変わった資料を一覧する。確認が済んだら印を進める | `kaggle/reviewed.md` (印を進めたとき) |
 | `meta-kaggle` | 終了済みのコンペの discussion とチームの情報を、Meta Kaggle のデータセットから検索する | `~/.meta-kaggle/` のデータ |
 
 ```
@@ -44,6 +45,16 @@ notebook では、取り込みの中で済む。
 
 notebook のコードを実行するときは、`insights.md` の `監査:` の行を見ればよい。走査を始める前に取得した notebook には `audit-scan.md` が無く、取り直すまで監査しない。すぐに確かめたいときは `kaggle-audit` を使う。
 
+## 変わった資料をまとめて確認する
+
+取り込みは 1 日に何度も行い、読むのは後でまとめて、という使い方のために、`kaggle-changed` がある。どの commit の `insights.md` まで確認したかを `kaggle/reviewed.md` に印として残し、それより後に変わった資料だけを一覧する。
+
+- 印が動くのは、確認が済んだと伝えたときだけである。一覧を出しただけでは動かない
+- 内容の変わらない取り直しと、監査の結果だけの違いは、変化に数えない
+- 印は commit なので、`kaggle/` を git で管理している必要がある。まだ commit していない変更は、確認しても次の一覧にまた出る
+
+一覧した資料をどう使うか (アイデアの記録に反映するなど) は、この plugin では決めない。リポジトリの skill から呼ぶときは、`--mark <ファイル>` で用途ごとに別の印を持てる。
+
 ## 使い方
 
 ```
@@ -53,6 +64,7 @@ notebook のコードを実行するときは、`insights.md` の `監査:` の�
 /kaggle-fetch https://www.kaggle.com/code/<user>/<slug>
 /kaggle-analyze                            # 未分析のものをまとめて分析する
 /kaggle-audit vendor/some-solver           # 持ち込んだコードを、実行する前に監査する
+/kaggle-changed                            # 前回の確認から変わった資料を一覧する
 /meta-kaggle                               # 終了済みのコンペの上位解法を調べる
 ```
 
@@ -81,6 +93,7 @@ notebook のコードを実行するときは、`insights.md` の `監査:` の�
 ```
 kaggle/
   kaggle-helper.md         # 手元の状況。ユーザーが書く。無くてもよい
+  reviewed.md              # どこまで確認したかの印。kaggle-changed で印を進めると書かれる
   discussions/<ID>_<タイトル>/
     discussion.md          # 本文とコメント
     insights.md            # 分析
