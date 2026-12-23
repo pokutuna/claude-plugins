@@ -333,7 +333,7 @@ def guide(db, me, others):
     ]
     if me["kind"] == "codex":
         lines.append("- No questions or answers arrive until the tincan hooks are trusted in /hooks. If they are not trusted yet, ask the user to do it")
-        lines.append("- Tell the user to leave the room before closing this pane. If the pane is only closed, the session may stay in the background and keep answering questions")
+        lines.append("- If the user closes this session, or starts another one with /new or /clear, this session leaves the room once it has been idle for about a minute. Until then it may still answer questions")
     return "\n".join(lines)
 
 
@@ -396,7 +396,7 @@ def check_listening(db, m):
         if m["state"] != "idle" or alive(m["listener"]):
             return
         time.sleep(POLL)
-    raise Error(f"{label(m)} is idle but not listening for messages. It can receive them again after the user enters something in its pane and that turn ends")
+    raise Error(f"{label(m)} is idle but not listening for messages. It can receive them again after the user enters something in that session and that turn ends")
 
 
 def read_body(args):
@@ -421,9 +421,9 @@ def cmd_ask(db, args):
     if me and me["answering"]:
         later += f". Until then your answer to #{me['answering']} is on hold; your last message of the turn in which this answer arrives will be sent for it"
     if to["kind"] == "codex" and not to["pid"]:
-        print(f"Warning: no tincan hook has run for {label(to)} since it joined. Unless it joined just now, the message will not arrive until the user trusts the hooks in /hooks in that pane", file=sys.stderr)
+        print(f"Warning: no tincan hook has run for {label(to)} since it joined. Unless it joined just now, the message will not arrive until the user trusts the hooks in /hooks in that session", file=sys.stderr)
     if to["state"] == "paused":
-        print(f"Warning: the last turn of {label(to)} was interrupted or failed. The message will not arrive until the user enters something in that pane and that turn ends", file=sys.stderr)
+        print(f"Warning: the last turn of {label(to)} was interrupted or failed. The message will not arrive until the user enters something in that session and that turn ends", file=sys.stderr)
     if not args.wait:
         print(f"Sent #{qid} to {label(to)}. {later}")
         return 0

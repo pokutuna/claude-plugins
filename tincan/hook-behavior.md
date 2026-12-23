@@ -55,6 +55,8 @@ Codex を read-only のサンドボックスで動かした場合も、hook の�
 
 `rex block close` でペインを閉じると、Claude Code では `SessionEnd` が届いた。Codex では 4 つのペインを閉じたが、どれからも届かなかった。
 
+別の試行で、`codex app-server` を起動し、`codex --remote` で接続した Codex (gpt-6-luna) のペインを閉じた。このときは、サーバーに残ったセッションの `SessionEnd` が 62 秒後に届いた。`reason` は `other` だった。普段の daemon では試していない。
+
 ### 起動中の Codex への追加の指示
 
 `codex queue --thread <セッション ID> --message <本文>` を実行すると、`--no-daemon` で起動して入力待ちになっていた TUI が、送った本文を新しい指示として処理した。このときも `UserPromptSubmit` と `Stop` が届いた。
@@ -101,7 +103,13 @@ Claude Code (haiku) で、`Stop` に登録した `asyncRewake` の hook から�
 ### 新しい会話の開始
 
 - Claude Code で `/clear` を実行すると、前のセッション ID で `SessionEnd` が届き、セッション ID が変わった
-- Codex で `/new` を実行した直後は、前の会話の `SessionEnd` は届かなかった。`codex queue` で前の会話に送ったメッセージは処理され、`Stop` に回答が入ったが、新しい会話の画面には表示されなかった
+- Claude Code では、新しいセッションの `SessionStart` も、前のセッションの `SessionEnd` と同じ秒に届いた。`source` は `clear` だった
+- Codex (gpt-6-luna) で `/new` を実行した直後は、前の会話の `SessionEnd` は届かなかった。`codex queue` で前の会話に送ったメッセージは処理され、`Stop` に回答が入ったが、新しい会話の画面には表示されなかった
+- Codex では、`/new` と `/clear` のどちらでも、約 60 秒後に前のセッションの `SessionEnd` が届いた。`/new` は、`--no-daemon` を付けた場合と、`codex app-server` に接続した場合の両方で確かめた。`/clear` は `--no-daemon` を付けた場合だけ試した
+- Codex の新しいセッションの `SessionStart` は、最初の入力を送ったときに届いた。`source` は、`/new` では `startup`、`/clear` では `clear` だった
+- どちらのエージェントでも、`SessionStart` の入力に、前のセッションの ID を示す項目はなかった
+
+Codex 0.179.0 のソースでは、どのクライアントでも開かれていない待機中のセッションを終了するまでの時間を `thread_unload_delay_secs` で設定でき、既定値は 60 秒である。
 
 ### `No such file` を含むメッセージ
 
@@ -145,7 +153,7 @@ Claude Code (haiku) で、`Stop` に登録した `asyncRewake` の hook から�
 
 `.codex-plugin/plugin.json` の `hooks` に `./hooks/codex.json` を指定したプラグインを、ローカルのマーケットプレイスから `codex plugin add` で入れた。
 
-- `--dangerously-bypass-hook-trust` を付けて起動すると、同梱した `UserPromptSubmit` と `Stop` の hook が動いた。コマンドに書いた `${PLUGIN_ROOT}` は、インストール先のパスに置き換わった
+- `--dangerously-bypass-hook-trust` を付けて起動すると、同梱した `UserPromptSubmit`、`Stop`、`SessionEnd` の hook が動いた。コマンドに書いた `${PLUGIN_ROOT}` は、インストール先のパスに置き換わった
 - 付けずに起動すると、`Hooks need review` と表示され、同梱した 7 件の確認を求められた。`esc` で飛ばすと hook は動かず、プラグインのスキルは使えた
 - スキルの本文にある `${CLAUDE_PLUGIN_ROOT}` は置き換わらず、軽いモデル (`gpt-6-luna`) は空の環境変数として実行して失敗した。置き換え方を本文に書くと成功した
 - `sandbox_mode = "workspace-write"`、`approval_policy = "on-request"`、`approvals_reviewer = "auto_review"` の設定で、ホームディレクトリの下に書き込むコマンドを実行させると、自動レビューの承認を経て成功した。ターン全体で 12 秒かかった
@@ -170,15 +178,15 @@ Claude Code (haiku) で、`Stop` に登録した `asyncRewake` の hook から�
 - 管理者が配布したものを除き、hook はユーザーが確認して信頼するまで実行されない。内容が変わると、再び確認が必要になる
 - プラグインに hook を同梱できる。同梱した hook にも確認が必要である
 - `PermissionRequest` は承認を求める直前に発火し、hook から許可または拒否を返せる
-- `SessionEnd` は、Codex を通常の方法で終了したときや、どのクライアントでも開かれていない会話が 30 分間使われなかったときなどに発火する
+- `SessionEnd` は、Codex を通常の方法で終了したときや、どのクライアントでも開かれていない会話が 30 分間使われなかったときなどに発火する。0.179.0 で観測した時間は約 60 秒だった (「新しい会話の開始」を参照)
 - API エラーでターンが終わったことを知らせる、`StopFailure` に当たるイベントは載っていない
 
 ## 確かめていないこと
 
-- Codex のプラグインに同梱した `SessionStart`、`Interrupt`、`SessionEnd` の hook が動くか
+- Codex のプラグインに同梱した `SessionStart` と `Interrupt` の hook が動くか
 - `asyncRewake` を付けた hook の `timeout` の上限。86400 秒を指定したが、その時間までは待っていない
 - Codex の hook が daemon から実行される詳しい条件と、その場合に渡される環境変数
-- daemon で動く Codex のペインを閉じたあと、`SessionEnd` が届くか。`SessionEnd` の hook は登録していなかった
+- 普段の daemon で動く Codex のペインを閉じたあと、`SessionEnd` が届くか。`codex app-server` を別に起動した場合だけ確かめた
 - Codex で自動レビューを使わず、人が承認する場合のイベント
 - 承認を拒否した場合のイベント
 - Claude Code の `AskUserQuestion` で回答を待っている間のイベント
