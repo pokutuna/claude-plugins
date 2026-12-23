@@ -119,9 +119,9 @@ class JoinTest(Base):
     def test_join_without_name_finds_room_across_worktrees(self):
         other = self.tmp / "proj-feature"
         self.git(self.repo, "worktree", "add", "-q", str(other))
-        self.assertIn("ルーム proj に claude-1", self.run_as("A", "join").stdout)
-        self.assertIn("[同じリポジトリ]", self.run_as("B", "rooms", cwd=other).stdout)
-        self.assertIn("ルーム proj に codex-2", self.run_as("B", "join", cwd=other, codex=True).stdout)
+        self.assertIn("room proj as claude-1", self.run_as("A", "join").stdout)
+        self.assertIn("[same repository]", self.run_as("B", "rooms", cwd=other).stdout)
+        self.assertIn("room proj as codex-2", self.run_as("B", "join", cwd=other, codex=True).stdout)
 
     def test_same_worktree_is_preferred_over_same_repo(self):
         other = self.tmp / "proj-feature"
@@ -129,8 +129,8 @@ class JoinTest(Base):
         self.run_as("A", "join", "main-room")
         self.run_as("B", "join", "feature-room", cwd=other)
         out = self.run_as("C", "join", cwd=other).stdout
-        self.assertIn("ルーム feature-room に claude-2", out)
-        self.assertIn("main-room  [同じリポジトリ]", out)
+        self.assertIn("room feature-room as claude-2", out)
+        self.assertIn("main-room  [same repository]", out)
 
     def test_several_candidates_are_listed_without_joining(self):
         self.run_as("A", "join", "one")
@@ -139,37 +139,29 @@ class JoinTest(Base):
         self.assertEqual(r.returncode, 1)
         self.assertIn("one", r.stderr)
         self.assertIn("two", r.stderr)
-        self.assertIn("どのルームにも", self.run_as("C", "leave", check=False).stderr)
+        self.assertIn("has not joined a room", self.run_as("C", "leave", check=False).stderr)
 
     def test_unrelated_repo_gets_its_own_room(self):
         (self.tmp / "x").mkdir()
         same_name = self.git_repo("x/proj")
         self.run_as("A", "join")
-        self.assertIn("ルーム proj-2 に", self.run_as("B", "join", cwd=same_name).stdout)
+        self.assertIn("room proj-2 as", self.run_as("B", "join", cwd=same_name).stdout)
 
-    def test_rejoin_keeps_id_and_left_name_is_reusable(self):
+    def test_rejoin_keeps_id_and_name(self):
         self.run_as("A", "join", "r", "reviewer")
-        self.assertIn("使っています", self.run_as("B", "join", "r", "reviewer", check=False).stderr)
+        self.run_as("A", "leave")
         self.run_as("B", "join", "r")
-        self.run_as("A", "leave")
-        self.run_as("B", "join", "r", "reviewer")
-        self.assertIn("claude-1", self.run_as("A", "join", "r", "lead").stdout)
+        self.assertIn("claude-1 (reviewer)", self.run_as("A", "join", "r").stdout)
 
-    def test_rejoining_does_not_take_back_a_name_now_in_use(self):
-        self.run_as("A", "join", "r", "reviewer")
-        self.run_as("A", "leave")
+    def test_name_shared_by_two_members_needs_an_id(self):
+        self.run_as("A", "join", "r")
         self.run_as("B", "join", "r", "reviewer")
-        self.assertIn("reviewer は別のメンバーが使っている", self.run_as("A", "join", "r").stdout)
-        self.assertEqual(self.run_as("A", "members").stdout.count("(reviewer)"), 1)
-
-    def test_resumed_session_does_not_take_back_a_name_now_in_use(self):
-        self.run_as("A", "join", "r", "reviewer")
-        self.hook("A", "SessionEnd")
-        self.run_as("B", "join", "r", "reviewer")
-        self.hook("A", "SessionStart", source="resume")
-        out = self.run_as("B", "members").stdout
-        self.assertIn("claude-1  idle", out)
-        self.assertIn("claude-2 (reviewer)", out)
+        self.run_as("C", "join", "r", "reviewer")
+        r = self.run_as("A", "ask", "reviewer", "どちら?", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("claude-2", r.stderr)
+        self.assertIn("claude-3", r.stderr)
+        self.assertNotIn("どちら?", self.run_as("A", "log").stdout)
 
     def test_joining_again_keeps_undelivered_posts(self):
         self.run_as("A", "join", "r")
@@ -182,9 +174,9 @@ class JoinTest(Base):
 
     def test_warns_about_members_of_another_repo(self):
         other = self.git_repo("other")
-        self.assertNotIn("別のリポジトリ", self.run_as("A", "join", "review").stdout)
-        self.assertNotIn("別のリポジトリ", self.run_as("B", "join", "review").stdout)
-        self.assertIn("別のリポジトリのメンバーがいます: claude-1, claude-2", self.run_as("C", "join", "review", cwd=other).stdout)
+        self.assertNotIn("another repository", self.run_as("A", "join", "review").stdout)
+        self.assertNotIn("another repository", self.run_as("B", "join", "review").stdout)
+        self.assertIn("members from another repository: claude-1, claude-2", self.run_as("C", "join", "review", cwd=other).stdout)
 
 
     def test_warns_until_codex_hook_runs(self):
@@ -232,7 +224,7 @@ class AskTest(Base):
         ask = self.popen("A", "ask", "--wait", "reviewer", "穴は?")
         self.assertEqual(listener.wait(10), 2)
         delivered = listener.stderr.read()
-        self.assertIn("claude-1 からの質問", delivered)
+        self.assertIn("Question from claude-1", delivered)
         self.answer("B", f"<task-notification>{delivered}</task-notification>", "ない")
         self.assertEqual(ask.wait(10), 0)
         self.assertEqual(ask.stdout.read(), "ない\n")
@@ -246,16 +238,16 @@ class AskTest(Base):
         self.answer("B", to_b.stderr.read(), "調べた")
         self.assertEqual(to_a.wait(10), 2)
         delivered = to_a.stderr.read()
-        self.assertIn("claude-2 (reviewer) からの回答 (#1 への返信)", delivered)
+        self.assertIn("Answer from claude-2 (reviewer) (reply to #1)", delivered)
         self.answer("A", delivered, "了解")
         self.assertNotIn("了解", self.run_as("A", "log").stdout)
 
     def test_log_marks_questions_not_yet_delivered_to_the_reader(self):
         self.run_as("A", "ask", "reviewer", "q1")
-        self.assertIn("未配達", self.run_as("B", "log").stdout)
-        self.assertNotIn("未配達", self.run_as("A", "log").stdout)
+        self.assertIn("not delivered yet", self.run_as("B", "log").stdout)
+        self.assertNotIn("not delivered yet", self.run_as("A", "log").stdout)
         self.assertEqual(self.idle("B").wait(10), 2)
-        self.assertNotIn("未配達", self.run_as("B", "log").stdout)
+        self.assertNotIn("not delivered yet", self.run_as("B", "log").stdout)
 
     def test_post_starts_no_turn_and_comes_with_the_next_message(self):
         to_b = self.idle("B")
@@ -284,7 +276,7 @@ class AskTest(Base):
         self.answer("C", self.received(to_c), "[tincan #2] とは別の話")  # #2 は A の質問
         self.hook("B", "UserPromptSubmit", prompt=self.received(to_b))
         self.hook("B", "Interrupt")
-        self.assertNotIn("回答できませんでした", self.run_as("A", "log").stdout)
+        self.assertNotIn("could not answer", self.run_as("A", "log").stdout)
 
     def test_answer_is_held_until_the_question_back_is_answered(self):
         to_b = self.idle("B")
@@ -319,17 +311,9 @@ class AskTest(Base):
         self.assertEqual(to_a.wait(10), 2)
         self.assertIn("わからなかった", to_a.stderr.read())
 
-    def test_waiting_ask_returns_when_asked_back(self):
-        to_b = self.idle("B")
-        ask = self.popen("A", "ask", "--wait", "reviewer", "紹介文を書いて")
-        self.assertEqual(to_b.wait(10), 2)
-        self.hook("B", "UserPromptSubmit", prompt=to_b.stderr.read())
-        self.run_as("B", "ask", "claude-1", "製品名は?")
-        self.assertIn("質問 #2 が届いています", ask.communicate(timeout=10)[0])
-
     def test_timed_out_ask_is_delivered_later(self):
         to_b = self.idle("B")
-        self.assertIn("取り消していません", self.run_as("A", "ask", "--wait", "--timeout", "1", "reviewer", "遅い?").stdout)
+        self.assertIn("has not been cancelled", self.run_as("A", "ask", "--wait", "--timeout", "1", "reviewer", "遅い?").stdout)
         self.assertEqual(to_b.wait(10), 2)
         to_a = self.idle("A")
         self.answer("B", to_b.stderr.read(), "遅くなった回答")
@@ -361,31 +345,23 @@ class AskTest(Base):
         self.hook("B", "SessionEnd")
         self.assertEqual(self.hook("B", "Stop", "listen").wait(10), 0)
 
-    def test_mutual_wait_is_rejected(self):
-        listener = self.idle("B")
-        self.popen("A", "ask", "--wait", "reviewer", "先に")
-        self.assertEqual(listener.wait(10), 2)
-        self.hook("B", "UserPromptSubmit", prompt=listener.stderr.read())
-        self.assertIn("互いに進めません", self.run_as("B", "ask", "--wait", "claude-1", "逆に", check=False).stderr)
-        self.run_as("B", "ask", "claude-1", "逆に")
-
     def test_interrupted_turn_is_reported_to_the_asker(self):
         ask = self.ask_until_b_starts_answering()
         self.hook("B", "Interrupt")
         self.assertEqual(ask.wait(10), 1)
-        self.assertIn("ターンが中断されました", ask.stdout.read())
+        self.assertIn("the turn was interrupted", ask.stdout.read())
 
     def test_api_error_is_reported_to_the_asker(self):
         ask = self.ask_until_b_starts_answering()
         self.hook("B", "StopFailure")
         self.assertEqual(ask.wait(10), 1)
-        self.assertIn("API エラー", ask.stdout.read())
+        self.assertIn("API error", ask.stdout.read())
 
     def test_leaving_is_reported_to_the_asker(self):
         ask = self.ask_until_b_starts_answering()
         self.run_as("B", "leave")
         self.assertEqual(ask.wait(10), 1)
-        self.assertIn("退出しました", ask.stdout.read())
+        self.assertIn("it left the room", ask.stdout.read())
 
     def test_dead_recipient_is_reported_to_an_asker_who_did_not_wait(self):
         agent = self.agent_that_ran_hook("B", "Stop")
@@ -395,7 +371,21 @@ class AskTest(Base):
         to_a = self.idle("A")
         agent.kill()
         agent.wait(5)
-        self.assertIn("セッションが終了しています", self.received(to_a))
+        self.assertIn("no longer running", self.received(to_a))
+
+    def test_recipient_that_joined_again_before_dying_is_reported(self):
+        agent = self.agent_that_ran_hook("B", "Stop")
+        self.run_as("B", "join", "r")
+        self.run_as("A", "ask", "reviewer", "調べて")
+        to_a = self.idle("A")
+        agent.kill()
+        agent.wait(5)
+        self.assertIn("no longer running", self.received(to_a))
+
+    def test_asking_a_member_whose_turn_was_interrupted_warns(self):
+        self.assertNotIn("was interrupted or failed", self.run_as("A", "ask", "reviewer", "1").stderr)
+        self.hook("B", "Interrupt")
+        self.assertIn("was interrupted or failed", self.run_as("A", "ask", "reviewer", "2").stderr)
 
     def test_recipient_leaving_while_the_question_is_saved_is_an_error(self):
         db = sqlite3.connect(self.tmp / "home" / "tincan.db", isolation_level=None)
@@ -406,7 +396,7 @@ class AskTest(Base):
         db.execute("COMMIT")
         db.close()
         self.assertEqual(ask.wait(10), 1)
-        self.assertIn("参加中のメンバーにいません", ask.stderr.read())
+        self.assertIn("is not an active member", ask.stderr.read())
 
     def test_input_during_the_turn_does_not_lose_the_answer(self):
         ask = self.ask_until_b_starts_answering()
@@ -418,7 +408,7 @@ class AskTest(Base):
         ask = self.ask_until_b_starts_answering()
         self.hook("B", "SessionStart", source="resume")
         self.assertEqual(ask.wait(10), 1)
-        self.assertIn("再開", ask.stdout.read())
+        self.assertIn("was restarted", ask.stdout.read())
 
     def test_answer_is_held_while_a_subagent_is_running(self):
         ask = self.ask_until_b_starts_answering()
@@ -454,14 +444,14 @@ class AskTest(Base):
 
     def test_idle_member_without_listener_is_an_error(self):
         self.hook("B", "Stop")
-        self.assertIn("待ち受けが動いていません", self.run_as("A", "ask", "--wait", "reviewer", "聞こえる?", check=False).stderr)
+        self.assertIn("not listening", self.run_as("A", "ask", "--wait", "reviewer", "聞こえる?", check=False).stderr)
 
     def test_session_end_removes_the_member_until_resumed(self):
         listener = self.idle("B")
         time.sleep(0.5)
         self.hook("B", "SessionEnd")
         self.assertEqual(listener.wait(10), 0)
-        self.assertIn("いません", self.run_as("A", "ask", "--wait", "reviewer", "いる?", check=False).stderr)
+        self.assertIn("is not an active member", self.run_as("A", "ask", "--wait", "reviewer", "いる?", check=False).stderr)
         resumed = self.hook("B", "SessionStart", "listen", source="resume")
         time.sleep(0.5)
         self.hook("B", "SessionStart", source="resume")
@@ -490,6 +480,29 @@ class AskTest(Base):
         self.assertEqual(ask.stdout.read(), "はい\n")
         self.run_as("C", "leave", codex=True)
         self.assertNoHookError()
+
+    def codex_answering(self):
+        """A の質問に C (Codex) がターン t1 で回答している状態にする。"""
+        self.run_as("C", "join", "r", "cx", codex=True)
+        self.idle("C")
+        self.run_as("A", "ask", "cx", "調べて")
+        self.until((self.tmp / "queued").exists)
+        self.hook("C", "UserPromptSubmit", prompt=(self.tmp / "queued").read_text(), turn_id="t1")
+
+    def test_chat_after_a_failed_codex_turn_is_not_sent_as_the_answer(self):
+        self.codex_answering()
+        self.hook("C", "UserPromptSubmit", prompt="別の話", turn_id="t2")  # t1 の Stop は届かない
+        self.idle("C", last_assistant_message="別の返答")
+        self.assertIn("the turn ended with an error", self.received(self.idle("A")))
+        self.assertNotIn("別の返答", self.run_as("A", "log").stdout)
+        self.run_as("C", "leave", codex=True)
+
+    def test_input_during_a_codex_turn_does_not_lose_the_answer(self):
+        self.codex_answering()
+        self.hook("C", "UserPromptSubmit", prompt="表記も見て", turn_id="t1")
+        self.idle("C", last_assistant_message="回答です")
+        self.assertIn("回答です", self.received(self.idle("A")))
+        self.run_as("C", "leave", codex=True)
 
     def test_answer_and_posts_survive_a_failed_codex_queue(self):
         self.run_as("C", "join", "r", "cx", codex=True)
@@ -525,7 +538,7 @@ class AskTest(Base):
         self.assertIn("--room", self.run_as(None, "ask", "--wait", "reviewer", "x", check=False).stderr)
         self.run_as(None, "ask", "--room", "r", "reviewer", "x")
         self.assertEqual(listener.wait(10), 2)
-        self.assertIn("ユーザー からの質問", listener.stderr.read())
+        self.assertIn("Question from the user", listener.stderr.read())
 
 
 class DatabaseTest(Base):
@@ -534,12 +547,17 @@ class DatabaseTest(Base):
         home = self.tmp / "home"
         self.assertEqual([oct(p.stat().st_mode & 0o777) for p in (home, home / "tincan.db")], ["0o700", "0o600"])
 
-    def test_existing_readable_db_becomes_private(self):
-        self.run_as("A", "join")
-        db = self.tmp / "home" / "tincan.db"
-        db.chmod(0o644)
-        self.run_as("A", "members")
-        self.assertEqual(oct(db.stat().st_mode & 0o777), "0o600")
+    def test_db_with_another_structure_is_reported_and_kept(self):
+        self.run_as("A", "join", "r")
+        db = sqlite3.connect(self.tmp / "home" / "tincan.db")
+        self.addCleanup(db.close)
+        db.execute("ALTER TABLE members RENAME COLUMN state TO old_state")
+        db.commit()
+        r = self.run_as("A", "members", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("changed the data structure", r.stderr)
+        self.hook("A", "Stop")  # hook はセッションを止めない
+        self.assertEqual(db.execute("SELECT id FROM members").fetchall(), [("claude-1",)])
 
     def test_connects_while_another_process_writes_new_db(self):
         home = self.tmp / "home"

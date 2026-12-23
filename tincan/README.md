@@ -64,6 +64,14 @@ writable_roots = ["/Users/you/.local/share/tincan"]
 
 Rooms and messages are stored in `~/.local/share/tincan/tincan.db`. Set `TINCAN_HOME` to use another directory. Hook errors go to `error.log` in the same directory. Messages are kept until you delete the file.
 
+### When an update changes the data structure
+
+There is no migration. If the database was made by a version with a different structure, `tincan` stops with an error that says so, and joined sessions stop receiving messages. The old file is left as it is. To start over, which deletes all rooms and messages:
+
+1. Close every session that has joined a room.
+2. Run `rm ~/.local/share/tincan/tincan.db*`.
+3. Join again in each session.
+
 ## Development
 
 ```bash

@@ -86,6 +86,22 @@ Claude Code (haiku) に、バックグラウンドのサブエージェントを
 
 - 最初の `Stop` の `background_tasks` に、`type` が `subagent`、`status` が `running` の項目が入っていた
 - サブエージェントが終わると、結果を `<agent-message>` で囲んだ `prompt` で `UserPromptSubmit` が届き、次のターンが始まった。そのターンの `Stop` では `background_tasks` が空だった
+- 実行中のサブエージェントをユーザーが `ctrl+x ctrl+k` で止めると、停止を知らせる通知で次のターンが始まり、`Stop` が届いた
+
+### 待ち受けで始まったターンの `stop_hook_active`
+
+Claude Code (haiku) で、`Stop` に登録した `asyncRewake` の hook から始まったターンの `Stop` では、`stop_hook_active` が最初から `true` だった。ユーザーの入力で始まったターンでは `false` だった。別の `Stop` hook がターンを続けさせた場合は、続ける前と後の 2 回 `Stop` が届いた。
+
+### 中断とエラー
+
+- 作業中に `esc` で中断すると、Claude Code (haiku) と Codex (gpt-6-luna) のどちらでも `Interrupt` が届いた
+- Codex で、モデルの接続先が 400 を返してターンがエラーで終わった場合は、`UserPromptSubmit` のあと、`Stop` も `Interrupt` も届かなかった
+- Codex で、モデルの接続先につながらない場合は、1 分間再接続を待ち続けた。その間に届いた hook はなかった
+
+### 新しい会話の開始
+
+- Claude Code で `/clear` を実行すると、前のセッション ID で `SessionEnd` が届き、セッション ID が変わった
+- Codex で `/new` を実行した直後は、前の会話の `SessionEnd` は届かなかった。`codex queue` で前の会話に送ったメッセージは処理され、`Stop` に回答が入ったが、新しい会話の画面には表示されなかった
 
 ### `No such file` を含むメッセージ
 
@@ -164,6 +180,6 @@ Claude Code (haiku) に、バックグラウンドのサブエージェントを
 - Codex の hook が daemon から実行される詳しい条件と、その場合に渡される環境変数
 - daemon で動く Codex のペインを閉じたあと、`SessionEnd` が届くか。`SessionEnd` の hook は登録していなかった
 - Codex で自動レビューを使わず、人が承認する場合のイベント
-- 承認を拒否した場合と、作業を中断した場合のイベント
+- 承認を拒否した場合のイベント
 - Claude Code の `AskUserQuestion` で回答を待っている間のイベント
 - herdr や tmux のペインで動かした場合の挙動
