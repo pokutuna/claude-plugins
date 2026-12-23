@@ -10,7 +10,7 @@ Usage:
 
 A target is a directory under kaggle/, a discussion URL, a notebook URL or <user>/<slug>.
 Without targets, every fetched directory under kaggle/ is checked and only those that are
-not `done`, or whose audit is `needed`, are printed.
+not `done` are printed.
 
 insights.md is up to date when its `取得:` line has the same time (YYYY-MM-DD HH:MM, local)
 as the `取得:` line of the fetched file (discussion.md, or source.md for a notebook).
@@ -28,20 +28,9 @@ Each target gets a mode:
     invalid     insights.md does not start with `URL:`
     unfetched   nothing fetched for the target: fetch it with kaggle-fetch first
 
-`audit` tells whether the code of a notebook has been judged, independently of the mode. It
-compares the hash of the code in audit-scan.md (written by kaggle-fetch) with the one in the
-`監査:` line of insights.md:
-    needed      no `監査:` line, or it is about another version of the code
-    問題なし, 要確認, 該当なし
-                the judgement in insights.md. 該当なし is written here, without an analysis,
-                when the scan found no line and the mode needs no analysis either. The
-                `## 監査` section about the previous code is removed then
-    null        a discussion, no insights.md yet (the analysis writes it), or a notebook fetched
-                before the scan was introduced
-
 Prints one JSON object per target:
     {"target": ..., "dir": ..., "kind": "discussion"|"notebook", "mode": ...,
-     "changes": <lines of changes.diff or null>, "insightsBytes": <size or null>, "audit": ...}
+     "changes": <lines of changes.diff or null>, "insightsBytes": <size or null>}
 """
 
 import json
@@ -62,16 +51,6 @@ NOTEBOOK_URL_RE = re.compile(
     r"^https?://(?:www\.)?kaggle\.com/code/([^/?#]+)/([^/?#]+)"
 )
 NOTEBOOK_REF_RE = re.compile(r"^([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+)$")
-
-SCANNED_CODE_RE = re.compile(r"^コード: (\w+)$", re.MULTILINE)
-NO_HITS_RE = re.compile(r"^走査: 該当 0 行$", re.MULTILINE)
-AUDIT_RE = re.compile(
-    r"^監査: (問題なし|要確認|該当なし) \(コード (\w+)\)", re.MULTILINE
-)
-AUDIT_SECTION_RE = re.compile(
-    r"^## 監査[ \t]*\n.*?(?=^## |\Z)", re.MULTILINE | re.DOTALL
-)
-HEADER_RE = re.compile(r"\A(?:(?:URL|種類|取得|公開スコア|環境):.*\n)+")
 
 
 def repo_root() -> Path:
@@ -126,32 +105,6 @@ def set_fetched_line(text: str, line: str) -> str:
     return re.sub(
         r"\A(URL:.*\n(?:種類:.*\n)?)", lambda m: m.group(1) + line + "\n", text, count=1
     )
-
-
-def set_audit_line(text: str, line: str) -> str:
-    """Replace the `監査:` line, or add it at the end of the header lines."""
-    if re.search(r"^監査:", text, re.MULTILINE):
-        return re.sub(r"^監査:.*$", line, text, count=1, flags=re.MULTILINE)
-    return HEADER_RE.sub(lambda m: m.group(0) + line + "\n", text, count=1)
-
-
-def update_audit(d: Path, insights: Path, mode: str) -> str | None:
-    """The `audit` of a notebook. Writes 該当なし to insights.md when nothing needs judging."""
-    scan = d / "audit-scan.md"
-    if not scan.exists():
-        return None
-    scanned = scan.read_text(errors="replace")
-    code = SCANNED_CODE_RE.search(scanned)
-    text = insights.read_text(errors="replace")
-    judged = AUDIT_RE.search(text)
-    if code and judged and judged.group(2) == code.group(1):
-        return judged.group(1)
-    if code and NO_HITS_RE.search(scanned) and mode in ("done", "unchanged", "trivial"):
-        text = AUDIT_SECTION_RE.sub("", text, count=1)
-        line = f"監査: 該当なし (コード {code.group(1)})"
-        insights.write_text(set_audit_line(text, line))
-        return "該当なし"
-    return "needed"
 
 
 def bring_up_to_date(d: Path, kind: str, fetched: str, insights: Path) -> None:
@@ -303,7 +256,6 @@ def check(root: Path, target: str, d: Path | None) -> dict:
         "mode": "unfetched",
         "changes": None,
         "insightsBytes": None,
-        "audit": None,
     }
     if d is None:
         return result
@@ -348,9 +300,7 @@ def check(root: Path, target: str, d: Path | None) -> dict:
 
     if result["mode"] in ("unchanged", "trivial"):
         bring_up_to_date(d, kind, fetched, insights)
-    if kind == "notebook":
-        result["audit"] = update_audit(d, insights, result["mode"])
-    # 上の 2 つが insights.md を書き換えるので、大きさは最後に見る
+    # 上で insights.md を書き換えるので、大きさは最後に見る
     result["insightsBytes"] = insights.stat().st_size
     return result
 
@@ -368,7 +318,7 @@ def main() -> None:
     ):
         for f in sorted((root / "kaggle" / kind_dir).glob(f"*/{name}")):
             r = check(root, str(f.parent.relative_to(root)), f.parent)
-            if r["mode"] != "done" or r["audit"] == "needed":
+            if r["mode"] != "done":
                 print(json.dumps(r, ensure_ascii=False))
 
 

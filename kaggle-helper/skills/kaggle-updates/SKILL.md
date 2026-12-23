@@ -15,8 +15,8 @@ user-invocable: true
 # kaggle-updates Skill
 
 コンペの discussion と公開 notebook のうち、指定した日時以降に活動のあったものを一覧する。
-`kaggle/` の取り込み済みのものと比べ、未取得のものと更新のあったものから選んで、`kaggle-fetch` skill で取得し、`kaggle-analyze` skill で分析する。
-この skill が行うのは一覧と選択だけで、取得と分析は、それぞれの skill を 1 件ずつ実行したときと同じになる。
+`kaggle/` の取り込み済みのものと比べ、未取得のものと更新のあったものから選んで、`kaggle-fetch` skill で取得し、`kaggle-analyze` skill で分析し、notebook のコードを `kaggle-audit` skill で監査する。
+この skill が行うのは一覧と選択だけで、取得、分析、監査は、それぞれの skill を 1 件ずつ実行したときと同じになる。
 
 終了済みのコンペで過去の discussion を検索するときは、`meta-kaggle` skill を使う。
 
@@ -25,9 +25,9 @@ user-invocable: true
 - コンペの slug: 引数に無ければ、リポジトリの CLAUDE.md、README、`kaggle/discussions/` の既存ファイルの `URL:` 行の順に `kaggle.com/competitions/<slug>` の形の URL を探し、最初に見つかったものを使う。見つからなければユーザーに尋ねる
 - 日時 (`YYYY-MM-DD` か `YYYY-MM-DDTHH:MM`): この日時以降に活動のあったものを対象にする。引数に無ければ 7 日前とする。ローカル時刻と解釈され、日付だけなら 0 時になる。年の無い日付は、今日以前で最も近い日付と解釈する
 - 種類: `discussion` か `notebook` の一方だけを対象にする。無ければ両方
-- `取得だけ`: 取得して止める。分析しない
+- `取得だけ`: 分析しない。取得した notebook の監査は行う
 - `出力も`: notebook の最新の実行の出力ファイルと実行ログも取得する
-- `分析だけ`: 一覧を取らず、取得済みで分析が済んでいないものを分析する。`kaggle-analyze` skill を引数なしで実行して終わる
+- `分析だけ`: 一覧を取らず、取得済みで分析が済んでいないものを分析する。`kaggle-analyze` skill と `kaggle-audit` skill を、どちらも引数なしで実行して終わる
 - `--extension`: 一覧と取得のページを、ユーザーの Chrome で読む。ログインが要るページを取るときに使う
 - 選び方の指定 (「votes 10 以上」「スコア上位 5 件」「GPU を使うもの」など): Step 2 の推奨の代わりに、その指定だけで選ぶ
 
@@ -126,12 +126,14 @@ notebook (2026-11-13 以降、81 件。スコアは小さいほど良い)
 
 1. `kaggle-fetch` skill を 1 回だけ実行し、取り込む discussion と notebook の `url` をすべて引数に渡す。notebook を含むときは、先頭に `--listing <listingFile>` を付ける。`出力も` の指定があれば `--outputs` を、`--extension` があれば `--extension` を付ける。取得は Sonnet の subagent が行うので、結果が返るまで待つ。ScheduleWakeup などで待ち合わせを仕掛けない
 2. 取得できたものの `dir` をすべて引数にして、`kaggle-analyze` skill を実行する。取得に失敗したものは分析しない。取り直したもののうち、内容が変わっていないものや、分析に影響しない変化だけのものは、`kaggle-analyze` が `insights.md` の `取得:` の行だけを書き換えて済ませる
+3. notebook を取り込んだときは、`kaggle-audit` skill を引数なしで実行する。前から残っている未監査のものも監査され、監査していない notebook が残らない
 
-`取得だけ` の指定があれば、1 で止める。
+`取得だけ` の指定があれば、2 を省く。
 
 最後に、次を 1 度だけ報告する。報告する内容はこれですべてである。
 
-- `kaggle-analyze` が監査で `要確認` としたもの。最初に、場所と理由を添えて書く。無ければ書かない
+- `kaggle-audit` が今回 `要確認` としたもの。最初に、場所と理由を添えて書く。前から `要確認` のものは、ディレクトリだけを書く。無ければ書かない
+- `未監査` のまま残ったものと、その理由。無ければ書かない
 - 分析したものごとに、`insights.md` のパスと要点 1 行。更新ありのものでは、今回の変化の要点を書く
 - 内容が変わっていなかったものと、分析に影響しない変化だけだったものの件数
 - コメントの読み込みを打ち切ったもの (`commentsTruncated`) と、読めた件数と一覧の `comments` の値
@@ -149,7 +151,7 @@ notebook (2026-11-13 以降、81 件。スコアは小さいほど良い)
 手順:
 1. slug をリポジトリから読み取り、--since を付けずに list.py を実行する (7 日前から)
 2. 推奨されたものと主催者の告知を選び、discussion と notebook の表を示す
-3. kaggle-fetch で 1 回にまとめて取得し、kaggle-analyze で分析して、要点を報告する
+3. kaggle-fetch で 1 回にまとめて取得し、kaggle-analyze で分析し、kaggle-audit で監査して、要点を報告する
 ```
 
 ### notebook だけを、指定した基準で取得する
@@ -160,7 +162,7 @@ notebook (2026-11-13 以降、81 件。スコアは小さいほど良い)
 手順:
 1. --kind notebook --since 2026-11-18 で list.py を実行する
 2. 未取得と更新ありのうち、スコアの良い順に 5 件を選んで表を示す
-3. --listing を付けて kaggle-fetch で取得し、分析せずに報告する
+3. --listing を付けて kaggle-fetch で取得し、分析せずに kaggle-audit で監査して報告する
 ```
 
 ## Troubleshooting

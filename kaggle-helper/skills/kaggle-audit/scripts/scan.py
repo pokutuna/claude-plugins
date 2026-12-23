@@ -7,6 +7,7 @@
 
 Usage:
     uv run scan.py [--all] [--extract DIR] <file or dir> ...
+    uv run scan.py --notebooks
 
 Prints the matching lines by category (process, network, secret, delete, env, dynamic,
 obfuscation, install, prompt). A match is a place to read, not a verdict: the criteria are in
@@ -17,9 +18,6 @@ Nothing is executed and archives are not opened. Files that were not scanned (bi
 archives, unknown extensions) are counted at the end, so unpack or look at them separately.
 Symbolic links found in a directory are not followed, because they can point outside it. They
 are listed there too.
-
-For each argument that is a file, the hash of its code is printed (`コード:`), to compare with
-the one in the `監査:` line of insights.md.
 
 Notebooks are scanned cell by cell, without outputs. Code cells get the Python and the C/C++
 patterns, because they often carry C++ source in a string or a %%writefile cell. Markdown
@@ -35,7 +33,14 @@ is shown. --extract writes each code cell and the text of each embedded string t
 each, to be read there (never run). Line numbers in the matches are those of these files.
 Exit status: 0 when the scan ran (with or without matches), 2 on a bad argument.
 
-kaggle-fetch imports this module and writes the result for each notebook to audit-scan.md.
+--notebooks goes through every notebook under kaggle/notebooks/ of the current repository, so
+that none is left without a state. The first line of audit.md in its directory has the state
+and the hash of the code it is about:
+    監査: <未監査|要確認|問題なし|該当なし> (コード <hash>)
+When audit.md is missing or about other code, the code is scanned and audit.md is written with
+the matches: 該当なし when there is none, otherwise 未監査, which is to be judged. The numbers
+and the directories that are 未監査 or 要確認 are printed. kaggle-fetch does the same for each
+notebook it fetches. For a notebook, only the code cells count in the hash.
 """
 
 import argparse
@@ -47,6 +52,7 @@ import json
 import lzma
 import os
 import re
+import subprocess
 import sys
 import zlib
 from collections import Counter
@@ -56,6 +62,9 @@ from pathlib import Path
 MAX_PER_CATEGORY = 30
 SHOWN_CHARS = 200
 HASH_CHARS = 12
+UNAUDITED, SUSPICIOUS, NO_HITS = "未監査", "要確認", "該当なし"
+STATES = (UNAUDITED, SUSPICIOUS, "問題なし", NO_HITS)
+AUDIT_RE = re.compile(rf"監査: ({'|'.join(STATES)}) \(コード (\w+)\)")
 MIN_BLOB_CHARS = 200
 MAX_UNPACKED_BYTES = 20_000_000
 MAX_UNPACK_DEPTH = 3
@@ -355,16 +364,56 @@ def render_hits(hits: list[Hit], limit: int | None = MAX_PER_CATEGORY) -> str:
     return "\n".join(parts)
 
 
-def notebook_report(code_path: Path, hits: list[Hit] | None) -> str:
-    """The content of audit-scan.md that kaggle-fetch leaves beside a fetched notebook."""
-    head = f"コード: {code_hash(code_path)}\n"
-    if hits is None:
-        return f"{head}走査: していない ({code_path.name} は対象外の形式)\n"
-    report = f"{head}走査: 該当 {len(hits)} 行\n\n"
+def notebook_code(directory: Path) -> Path | None:
+    """The code file of a fetched notebook, or None when the directory has no code."""
+    meta = directory / "kernel-metadata.json"
+    if meta.exists():
+        code = directory / json.loads(meta.read_text())["code_file"]
+        return code if code.exists() else None
+    return next(iter(sorted(directory.glob("*.ipynb"))), None)
+
+
+def update_audit(directory: Path) -> str | None:
+    """The state in audit.md of a fetched notebook, or None when it has no code.
+
+    audit.md is written anew, without a judgement, when it is missing or about other code.
+    """
+    code = notebook_code(directory)
+    if code is None:
+        return None
+    digest = code_hash(code)
+    audit = directory / "audit.md"
+    if audit.exists():
+        m = AUDIT_RE.match(audit.read_text(errors="replace"))
+        if m and m.group(2) == digest:
+            return m.group(1)
+    hits = scan_file(code, code.name)
+    state = NO_HITS if hits == [] else UNAUDITED
+    found = "対象外の形式" if hits is None else f"該当 {len(hits)} 行"
+    text = f"監査: {state} (コード {digest})\n走査: {found}\n"
     if hits:
         # 当たった行の中の ``` で、囲みを閉じさせない
-        report += "```\n" + render_hits(hits).rstrip().replace("```", "'''") + "\n```\n"
-    return report
+        rows = render_hits(hits).rstrip().replace("```", "'''")
+        text += f"\n## 走査で当たった行\n\n```\n{rows}\n```\n"
+    audit.write_text(text, errors="replace")
+    return state
+
+
+def update_notebooks(root: Path) -> None:
+    """Bring audit.md of every fetched notebook up to date, and print the state of each."""
+    found: dict[str, list[str]] = {s: [] for s in STATES}
+    for d in sorted((root / "kaggle" / "notebooks").glob("*/")):
+        name = str(d.relative_to(root))
+        try:
+            state = update_audit(d)
+        except (OSError, ValueError, AttributeError, TypeError, KeyError) as e:
+            state, name = UNAUDITED, f"{name} (読めない: {e})"
+        if state:
+            found[state].append(name)
+    for state, names in found.items():
+        print(f"{state}: {len(names)} 件")
+        if state in (UNAUDITED, SUSPICIOUS):
+            print("".join(f"  {n}\n" for n in names), end="")
 
 
 def extract(paths: list[str], hits: list[Hit], out: Path) -> None:
@@ -386,18 +435,25 @@ def extract(paths: list[str], hits: list[Hit], out: Path) -> None:
         print(f"{file}: {where}")
 
 
-def print_result(result: Result, paths: list[Path], limit: int | None) -> None:
+def print_result(result: Result, limit: int | None) -> None:
     print(render_hits(result.hits, limit))
     print(f"走査した {len(result.scanned)} ファイル、該当 {len(result.hits)} 行")
-    for path in paths:
-        if path.is_file() and str(path) in result.scanned:
-            print(f"コード: {code_hash(path)} ({path})")
     if result.skipped:
         print(f"走査していない {len(result.skipped)} ファイル:")
         shown = result.skipped[:limit]
         print("\n".join(f"  {s}" for s in shown))
         if len(result.skipped) > len(shown):
             print(f"  (他 {len(result.skipped) - len(shown)} ファイル)")
+
+
+def repo_root() -> Path:
+    proc = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return Path(proc.stdout.strip()) if proc.returncode == 0 else Path.cwd()
 
 
 def main() -> int:
@@ -411,14 +467,24 @@ def main() -> int:
         metavar="DIR",
         help="コードセルと、埋め込みを展開したテキストを DIR に書き出す",
     )
-    ap.add_argument("paths", nargs="+", type=Path)
+    ap.add_argument(
+        "--notebooks",
+        action="store_true",
+        help="kaggle/notebooks/ のすべての notebook の audit.md を今のコードに合わせる",
+    )
+    ap.add_argument("paths", nargs="*", type=Path)
     args = ap.parse_args()
+    if args.notebooks == bool(args.paths):
+        ap.error("パスか --notebooks のどちらか一方を指定する")
+    if args.notebooks:
+        update_notebooks(repo_root())
+        return 0
     missing = [str(p) for p in args.paths if not p.exists()]
     if missing:
         print(f"無いパス: {', '.join(missing)}", file=sys.stderr)
         return 2
     result = scan_paths(args.paths)
-    print_result(result, args.paths, None if args.all else MAX_PER_CATEGORY)
+    print_result(result, None if args.all else MAX_PER_CATEGORY)
     if args.extract:
         extract(result.scanned, result.hits, args.extract)
     return 0
