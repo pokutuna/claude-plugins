@@ -171,6 +171,15 @@ class JoinTest(Base):
         self.assertIn("claude-1  idle", out)
         self.assertIn("claude-2 (reviewer)", out)
 
+    def test_joining_again_keeps_undelivered_posts(self):
+        self.run_as("A", "join", "r")
+        self.run_as("B", "join", "r")
+        self.run_as("A", "post", "締め切りは金曜")
+        self.run_as("B", "join", "r", "reviewer")
+        to_b = self.idle("B")
+        self.run_as("A", "ask", "reviewer", "q")
+        self.assertIn("締め切りは金曜", self.received(to_b))
+
     def test_warns_about_members_of_another_repo(self):
         other = self.git_repo("other")
         self.assertNotIn("別のリポジトリ", self.run_as("A", "join", "review").stdout)
@@ -399,6 +408,42 @@ class AskTest(Base):
         self.assertEqual(ask.wait(10), 1)
         self.assertIn("参加中のメンバーにいません", ask.stderr.read())
 
+    def test_input_during_the_turn_does_not_lose_the_answer(self):
+        ask = self.ask_until_b_starts_answering()
+        self.hook("B", "UserPromptSubmit", prompt="表記も見て")
+        self.idle("B", last_assistant_message="回答です")
+        self.assertEqual(ask.communicate(timeout=10)[0], "回答です\n")
+
+    def test_question_being_answered_fails_when_the_session_restarts(self):
+        ask = self.ask_until_b_starts_answering()
+        self.hook("B", "SessionStart", source="resume")
+        self.assertEqual(ask.wait(10), 1)
+        self.assertIn("再開", ask.stdout.read())
+
+    def test_answer_is_held_while_a_subagent_is_running(self):
+        ask = self.ask_until_b_starts_answering()
+        self.idle("B", last_assistant_message="調査を始めました", background_tasks=[{"id": "1", "type": "subagent", "status": "running"}])
+        self.hook("B", "UserPromptSubmit", prompt="<agent-message>結果</agent-message>")
+        self.idle("B", last_assistant_message="調査の結果です", background_tasks=[])
+        self.assertEqual(ask.communicate(timeout=10)[0], "調査の結果です\n")
+
+    def test_background_shell_does_not_hold_the_answer(self):
+        ask = self.ask_until_b_starts_answering()
+        self.idle("B", last_assistant_message="回答です", background_tasks=[{"id": "1", "type": "shell", "status": "running"}])
+        self.assertEqual(ask.communicate(timeout=10)[0], "回答です\n")
+
+    def test_next_question_waits_until_the_held_answer_is_sent(self):
+        self.run_as("C", "join", "r")
+        ask = self.ask_until_b_starts_answering()
+        to_b = self.idle("B", last_assistant_message="調査中", background_tasks=[{"id": "1", "type": "subagent", "status": "running"}])
+        self.run_as("C", "ask", "reviewer", "次の質問")
+        time.sleep(1)
+        self.assertIsNone(to_b.poll())
+        self.hook("B", "UserPromptSubmit", prompt="<agent-message>結果</agent-message>")
+        new = self.idle("B", last_assistant_message="調査の結果です")
+        self.assertEqual(ask.communicate(timeout=10)[0], "調査の結果です\n")
+        self.until(lambda: 2 in (to_b.poll(), new.poll()))  # 前からの待ち受けが受け取ることもある
+
     def test_new_listener_replaces_the_old_one(self):
         old = self.idle("B")
         time.sleep(0.5)
@@ -460,6 +505,14 @@ class AskTest(Base):
         queued = (self.tmp / "queued").read_text()
         self.assertIn("name です", queued)
         self.assertIn("締め切りは金曜", queued)
+        self.run_as("C", "leave", codex=True)
+
+    def test_nul_in_the_body_does_not_stop_delivery_to_codex(self):
+        self.run_as("C", "join", "r", "cx", codex=True)
+        self.idle("C")
+        self.popen("A", "ask", "cx", "-").communicate("前\0後", timeout=10)
+        self.until((self.tmp / "queued").exists)
+        self.assertIn("前後", (self.tmp / "queued").read_text())
         self.run_as("C", "leave", codex=True)
 
     def test_leaving_before_the_listener_starts_is_not_an_error(self):

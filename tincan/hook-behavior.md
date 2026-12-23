@@ -38,7 +38,7 @@
 ### hook が受け取る値
 
 - `Stop` の `last_assistant_message` には、どちらも最後の返答の本文が入っていた
-- Claude Code の `Stop` の `background_tasks` は空の配列だった。バックグラウンド作業がある状態では試していない
+- Claude Code の `Stop` の `background_tasks` は空の配列だった。バックグラウンド作業がある場合は「バックグラウンドのサブエージェント」を参照
 - ペインの起動時に設定した環境変数と、Rex が設定する `REX_BLOCK` は、どちらの hook からも読めた
 
 ### hook を実行するプロセス
@@ -75,6 +75,21 @@ Claude Code (haiku) と Codex (gpt-6-luna、`-s workspace-write`、`--no-daemon`
 Claude Code では、続けて 2 回目以降のメッセージも処理し、前の返答の内容を踏まえて答えた。画面には `Stop hook feedback` と表示され、メッセージの本文は表示されなかった。同じ hook をプラグインの `hooks/hooks.json` に書き、`--plugin-dir` で読み込んだ場合も動いた。
 
 作業中の Claude Code に届けた試行では、待ち受けの hook が `Stop` で起動し直すまで、メッセージはファイルのまま残っていた。待ち受けの hook が動いている状態で、作業中に終了コード 2 を返した場合の挙動は試していない。
+
+### 作業中の入力
+
+Claude Code (haiku) と Codex (gpt-6-luna) に時間のかかるコマンドを実行させ、その間にペインへ追加の指示を入力した。どちらも、ターンの途中で `UserPromptSubmit` がもう一度届き、`Stop` は最後に 1 回だけ届いた。Codex では、2 つの `UserPromptSubmit` と `Stop` の `turn_id` が同じだった。
+
+### バックグラウンドのサブエージェント
+
+Claude Code (haiku) に、バックグラウンドのサブエージェントを起動してすぐにターンを終えるよう指示した。
+
+- 最初の `Stop` の `background_tasks` に、`type` が `subagent`、`status` が `running` の項目が入っていた
+- サブエージェントが終わると、結果を `<agent-message>` で囲んだ `prompt` で `UserPromptSubmit` が届き、次のターンが始まった。そのターンの `Stop` では `background_tasks` が空だった
+
+### `No such file` を含むメッセージ
+
+公式ドキュメントには、`Stop` などの hook で標準出力が空のとき、標準エラー出力に `No such file` か `can't open` が含まれると、スクリプトがないとみなして終了コード 2 を無視すると書かれている。`Stop` に登録した `asyncRewake` の hook から、`No such file or directory` を含む本文を標準エラー出力に書いて終了コード 2 で終わらせると、無視されずにターンが始まった。
 
 ### Codex のシェルコマンドと hook の権限の違い
 
