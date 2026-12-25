@@ -24,7 +24,7 @@ class Base(unittest.TestCase):
         self.addCleanup(self.stop)
         fake = self.tmp / "path"
         fake.mkdir()
-        # codex queue の代わり。broken がある間は失敗し、なければ本文を queued に書く
+        # Stands in for codex queue. Fails while the file broken exists; otherwise writes the message to queued
         (fake / "codex").write_text(f"""#!/bin/sh
 cd "{self.tmp}"
 if [ -e broken ]; then touch failed; exit 1; fi
@@ -81,7 +81,7 @@ printf "%s" "$5" > queued.tmp && mv queued.tmp queued
         return p
 
     def idle(self, sid, **data):
-        """ターンを終え、待ち受けを始める。"""
+        """End the turn and start listening."""
         self.hook(sid, "Stop", **data)
         return self.hook(sid, "Stop", "listen")
 
@@ -90,7 +90,7 @@ printf "%s" "$5" > queued.tmp && mv queued.tmp queued
         return self.idle(sid, last_assistant_message=body)
 
     def agent_that_ran_hook(self, sid, event):
-        """hook を 1 回実行したまま動き続ける、エージェント本体の代わりのプロセス。"""
+        """Start a process that stands in for the agent: it runs one hook and stays alive."""
         shell = self.tmp / "path" / "codex-agent"
         shell.symlink_to("/bin/bash")
         data = json.dumps({"session_id": sid, "hook_event_name": event, "cwd": str(self.repo)})
@@ -102,7 +102,7 @@ printf "%s" "$5" > queued.tmp && mv queued.tmp queued
         return p
 
     def received(self, listener):
-        """待ち受けに届いたメッセージを返す。"""
+        """Return the message the listener received."""
         self.assertEqual(listener.wait(10), 2)
         return listener.stderr.read()
 
@@ -204,7 +204,7 @@ class JoinAtStartTest(Base):
         return p
 
     def test_session_started_with_a_room_can_be_asked_at_once(self):
-        listener = self.start("A", "listen")  # hook より先に動くことがある
+        listener = self.start("A", "listen")  # it may run before the hook
         time.sleep(1)
         self.assertIn("You are in room r as claude-1 (worker)", self.start("A", TINCAN_NAME="worker").stdout.read())
         self.run_as(None, "ask", "--room", "r", "worker", "状況は?")
@@ -221,7 +221,7 @@ class JoinAtStartTest(Base):
     def test_agents_started_inside_the_session_do_not_join(self):
         self.start("A")
         self.assertEqual(self.start("B", CLAUDE_CODE_ENTRYPOINT="sdk-cli").stdout.read(), "")
-        self.assertEqual(self.start("C", CLAUDE_CODE_SESSION_ID="A").stdout.read(), "")  # Codex には、外側の Claude Code の ID が渡る
+        self.assertEqual(self.start("C", CLAUDE_CODE_SESSION_ID="A").stdout.read(), "")  # Codex inherits the ID of the outer Claude Code
         out = self.run_as("A", "members").stdout
         self.assertIn("claude-1", out)
         self.assertNotIn("-2", out)
@@ -330,7 +330,7 @@ class AskTest(Base):
         self.hook("B", "UserPromptSubmit", prompt=self.received(to_b))
         self.run_as("B", "ask", "claude-1", "製品名は?")
         to_b = self.idle("B", last_assistant_message="確認中")
-        self.answer("C", self.received(to_c), "[tincan #2] とは別の話")  # #2 は A の質問
+        self.answer("C", self.received(to_c), "[tincan #2] とは別の話")  # #2 is A's question
         self.hook("B", "UserPromptSubmit", prompt=self.received(to_b))
         self.hook("B", "Interrupt")
         self.assertNotIn("could not answer", self.run_as("A", "log").stdout)
@@ -383,7 +383,7 @@ class AskTest(Base):
         time.sleep(2)
         self.assertIsNone(listener.poll())
         new = self.idle("B", last_assistant_message="ユーザーへの返答")
-        # 前からの待ち受けと新しい待ち受けのどちらが受け取ってもよいが、届くのは 1 回だけ
+        # Either the old or the new listener may receive it, but it must arrive only once
         self.until(lambda: 2 in (listener.poll(), new.poll()))
         time.sleep(2)
         self.assertNotEqual((listener.poll(), new.poll()), (2, 2))
@@ -447,7 +447,7 @@ class AskTest(Base):
     def test_recipient_leaving_while_the_question_is_saved_is_an_error(self):
         db = sqlite3.connect(self.tmp / "home" / "tincan.db", isolation_level=None)
         db.execute("BEGIN IMMEDIATE")
-        ask = self.popen("A", "ask", "reviewer", "いる?")  # 宛先を確かめたあと、保存の前で待たされる
+        ask = self.popen("A", "ask", "reviewer", "いる?")  # blocks after checking the recipient, before saving
         time.sleep(1)
         db.execute("UPDATE members SET joined = 0 WHERE name = 'reviewer'")
         db.execute("COMMIT")
@@ -489,7 +489,7 @@ class AskTest(Base):
         self.hook("B", "UserPromptSubmit", prompt="<agent-message>結果</agent-message>")
         new = self.idle("B", last_assistant_message="調査の結果です")
         self.assertEqual(ask.communicate(timeout=10)[0], "調査の結果です\n")
-        self.until(lambda: 2 in (to_b.poll(), new.poll()))  # 前からの待ち受けが受け取ることもある
+        self.until(lambda: 2 in (to_b.poll(), new.poll()))  # the old listener may receive it instead
 
     def test_new_listener_replaces_the_old_one(self):
         old = self.idle("B")
@@ -527,7 +527,7 @@ class AskTest(Base):
 
     def test_codex_member_is_reached_through_queue(self):
         self.run_as("C", "join", "r", "cx", codex=True)
-        self.assertEqual(self.idle("C").wait(10), 0)  # hook はすぐ戻り、待ち受けは裏で続く
+        self.assertEqual(self.idle("C").wait(10), 0)  # the hook returns at once and the listener goes on in the background
         ask = self.popen("A", "ask", "--wait", "cx", "Codex?")
         queued = self.tmp / "queued"
         self.until(lambda: queued.exists() or ask.poll() is not None)
@@ -539,7 +539,7 @@ class AskTest(Base):
         self.assertNoHookError()
 
     def codex_answering(self):
-        """A の質問に C (Codex) がターン t1 で回答している状態にする。"""
+        """Have C (Codex) answering A's question in turn t1."""
         self.run_as("C", "join", "r", "cx", codex=True)
         self.idle("C")
         self.run_as("A", "ask", "cx", "調べて")
@@ -548,7 +548,7 @@ class AskTest(Base):
 
     def test_chat_after_a_failed_codex_turn_is_not_sent_as_the_answer(self):
         self.codex_answering()
-        self.hook("C", "UserPromptSubmit", prompt="別の話", turn_id="t2")  # t1 の Stop は届かない
+        self.hook("C", "UserPromptSubmit", prompt="別の話", turn_id="t2")  # no Stop arrives for t1
         self.idle("C", last_assistant_message="別の返答")
         self.assertIn("the turn ended with an error", self.received(self.idle("A")))
         self.assertNotIn("別の返答", self.run_as("A", "log").stdout)
@@ -599,7 +599,7 @@ class AskTest(Base):
 
 
 class ListenIntervalTest(Base):
-    """待ち受けが DB を確認する間隔。"""
+    """How often a listener checks the DB."""
 
     def setUp(self):
         super().setUp()
@@ -611,7 +611,7 @@ class ListenIntervalTest(Base):
         self.cli.DB = self.cli.HOME / "tincan.db"
 
     def sleeps(self, sid, count):
-        """sid の待ち受けが、最初の count 回の sleep に渡した秒数。"""
+        """Return the seconds sid's listener passed to its first count sleeps."""
         class Enough(Exception):
             pass
         waited = []
@@ -661,7 +661,7 @@ class DatabaseTest(Base):
         r = self.run_as("A", "members", check=False)
         self.assertEqual(r.returncode, 1)
         self.assertIn("changed the data structure", r.stderr)
-        self.hook("A", "Stop")  # hook はセッションを止めない
+        self.hook("A", "Stop")  # hooks must not stop the session
         self.assertEqual(db.execute("SELECT id FROM members").fetchall(), [("claude-1",)])
 
     def test_connects_while_another_process_writes_new_db(self):
