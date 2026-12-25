@@ -1,12 +1,16 @@
 """python3 -m unittest discover -s tincan/tests"""
+import importlib.machinery
+import importlib.util
 import json
 import os
 import pathlib
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 BIN = str(pathlib.Path(__file__).resolve().parent.parent / "bin" / "tincan")
 
@@ -199,7 +203,7 @@ class RoomIsolationTest(Base):
         delivered = to_d.stderr.read()
         self.assertIn("r2 の連絡", delivered)
         self.assertNotIn("r1", delivered)
-        time.sleep(1)
+        time.sleep(2)
         self.assertIsNone(to_b.poll())
         self.assertNotIn("r2", self.run_as("A", "log").stdout)
         self.assertNotIn("r1", self.run_as("C", "log").stdout)
@@ -253,7 +257,7 @@ class AskTest(Base):
         to_b = self.idle("B")
         self.run_as("A", "post", "キー名は name に決めた")
         self.run_as("B", "post", "B 自身の連絡")
-        time.sleep(1)
+        time.sleep(2)
         self.assertIsNone(to_b.poll())
         self.run_as("A", "ask", "reviewer", "q1")
         self.assertEqual(to_b.wait(10), 2)
@@ -323,12 +327,12 @@ class AskTest(Base):
         listener = self.idle("B")
         self.hook("B", "UserPromptSubmit", prompt="ユーザーの依頼")
         self.run_as("A", "ask", "reviewer", "あとで")
-        time.sleep(1)
+        time.sleep(2)
         self.assertIsNone(listener.poll())
         new = self.idle("B", last_assistant_message="ユーザーへの返答")
         # 前からの待ち受けと新しい待ち受けのどちらが受け取ってもよいが、届くのは 1 回だけ
         self.until(lambda: 2 in (listener.poll(), new.poll()))
-        time.sleep(1)
+        time.sleep(2)
         self.assertNotEqual((listener.poll(), new.poll()), (2, 2))
         self.assertNotIn("ユーザーへの返答", self.run_as("A", "log").stdout)
 
@@ -337,7 +341,7 @@ class AskTest(Base):
         self.hook("B", "UserPromptSubmit", prompt="たまっていた入力")
         listener = self.hook("B", "Stop", "listen")
         self.run_as("A", "ask", "reviewer", "あとで")
-        time.sleep(1)
+        time.sleep(2)
         self.assertIsNone(listener.poll())
 
     def test_listener_starting_after_session_end_exits(self):
@@ -427,7 +431,7 @@ class AskTest(Base):
         ask = self.ask_until_b_starts_answering()
         to_b = self.idle("B", last_assistant_message="調査中", background_tasks=[{"id": "1", "type": "subagent", "status": "running"}])
         self.run_as("C", "ask", "reviewer", "次の質問")
-        time.sleep(1)
+        time.sleep(2)
         self.assertIsNone(to_b.poll())
         self.hook("B", "UserPromptSubmit", prompt="<agent-message>結果</agent-message>")
         new = self.idle("B", last_assistant_message="調査の結果です")
@@ -539,6 +543,54 @@ class AskTest(Base):
         self.run_as(None, "ask", "--room", "r", "reviewer", "x")
         self.assertEqual(listener.wait(10), 2)
         self.assertIn("Question from the user", listener.stderr.read())
+
+
+class ListenIntervalTest(Base):
+    """待ち受けが DB を確認する間隔。"""
+
+    def setUp(self):
+        super().setUp()
+        loader = importlib.machinery.SourceFileLoader("tincan_cli", BIN)
+        self.cli = importlib.util.module_from_spec(importlib.util.spec_from_loader("tincan_cli", loader))
+        with mock.patch.object(sys, "dont_write_bytecode", True):
+            loader.exec_module(self.cli)
+        self.cli.HOME = self.tmp / "home"
+        self.cli.DB = self.cli.HOME / "tincan.db"
+
+    def sleeps(self, sid, count):
+        """sid の待ち受けが、最初の count 回の sleep に渡した秒数。"""
+        class Enough(Exception):
+            pass
+        waited = []
+
+        def sleep(seconds):
+            waited.append(seconds)
+            if len(waited) == count:
+                raise Enough
+        db = self.cli.connect()
+        self.addCleanup(db.close)
+        with mock.patch.object(self.cli.time, "sleep", sleep), self.assertRaises(Enough):
+            self.cli.deliver(db, self.cli.member_of(db, sid), os.getpid(), "Stop")
+        return waited
+
+    def test_interval_grows_to_the_limit_and_restarts_with_each_listener(self):
+        self.run_as("A", "join", "r")
+        self.hook("A", "Stop")
+        waited = self.sleeps("A", 10)
+        self.assertEqual(waited[0], 0.3)
+        self.assertEqual(waited, sorted(waited))
+        self.assertLess(waited[1], 1)
+        self.assertEqual(waited[-2:], [3, 3])
+        self.assertEqual(self.sleeps("A", 1), [0.3])
+
+    def test_failed_codex_queue_is_retried_without_the_longer_interval(self):
+        self.run_as("A", "join", "r")
+        self.run_as("C", "join", "r", codex=True)
+        self.run_as("C", "ask", "claude-1", "q", codex=True)
+        self.answer("A", self.received(self.idle("A")), "a")
+        self.hook("C", "Stop")
+        with mock.patch.object(self.cli, "codex_queue", return_value="broken"):
+            self.assertEqual(self.sleeps("C", 6), [1, 0.3, 2, 0.3, 4, 0.3])
 
 
 class DatabaseTest(Base):
