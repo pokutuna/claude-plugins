@@ -1,6 +1,6 @@
 {
   "name": "tincan",
-  "version": "0.1.5",
+  "version": "0.1.7",
   "description": "Connect interactive Claude Code and Codex sessions through shared rooms, so they can ask each other questions and get answers.",
   "author": {
     "name": "pokutuna"

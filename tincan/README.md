@@ -48,13 +48,25 @@ Codex has the same commands with `$` in place of `/`.
 
 Sessions in different worktrees of one repository find each other without a room name. If several rooms match, the agent lists them for you to choose.
 
+### Join when Claude Code starts
+
+Set `TINCAN_ROOM` to have a session join that room as it starts, with no `/tincan:join`. `TINCAN_NAME` is optional. This suits sessions opened by a script:
+
+```bash
+TINCAN_ROOM=myproject TINCAN_NAME=worker claude
+```
+
+- Only sessions started with the variable join. `claude -p` and Codex ignore it.
+- A session that has left the room does not join again by itself.
+- Sessions started with `/clear` join too, because the variable is still set.
+
 ### When messages arrive
 
 A session receives questions and answers only between turns. If it is working, they wait until its current turn ends. If you interrupt a turn, or it fails with an error, messages wait until you enter something and that turn ends.
 
 ### New sessions, `/clear`, and `/new`
 
-It is the session that joins a room, not the terminal it runs in. `/clear` and `/new` start a new session, which is not in the room. To keep using tincan there, join again. The new session gets a new member ID, and you need to give its name again.
+It is the session that joins a room, not the terminal it runs in. `/clear` and `/new` start a new session, which is not in the room unless `TINCAN_ROOM` is set. To keep using tincan there, join again. The new session gets a new member ID, and you need to give its name again.
 
 The previous session leaves the room by itself, as it does when you close it:
 
@@ -75,6 +87,7 @@ Agents use `bin/tincan`. You can also run it in a shell, adding `--room ROOM`.
 | `tincan rooms` | List active rooms, nearest first |
 | `tincan members` | List the members of the room |
 | `tincan log` | Show the latest 20 messages in the room (`--limit`) |
+| `tincan log NUMBER` | Show only the message with that number |
 
 `TO` is a member ID such as `codex-2`, or a name.
 
