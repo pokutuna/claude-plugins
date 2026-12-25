@@ -46,5 +46,7 @@ Kaggle の Dependency Manager (エディタの Add-ons → Install Dependencies)
 - [Package Collection Script](https://www.kaggle.com/code/packagemanager/package-collection-script/notebook): Dependency Manager の実体
 - [Introducing Package Manager](https://www.kaggle.com/discussions/product-announcements/532336) とそのコメント
 - [2kkkkk のメモ](https://2kkkkk.github.io/OneNotes/Kaggle/Drawing%20with%20llms/给kaggle的反馈.htm): Dependency Manager が torch を置き換えた例
-- [yassineAlouini/kaggle-tools](https://github.com/yassineAlouini/kaggle-tools): 欠けた wheel を例外にする、版をイメージに合わせる
+- [yassineAlouini/kaggle-tools](https://github.com/yassineAlouini/kaggle-tools) のコミット `b7ecbf8` (2026-12-03): 欠けた wheel を例外にする、版をイメージに合わせる
 - [carlesoctav/mykaggle](https://github.com/carlesoctav/mykaggle): イメージに入っているものを除いた wheelhouse
+
+どの資料も実行時には参照しない。`assets/` のスクリプトは、これらを読んだうえで自分たちで書いたものである。

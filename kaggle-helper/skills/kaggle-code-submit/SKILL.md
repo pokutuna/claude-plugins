@@ -63,7 +63,7 @@ deps notebook のアクセラレータとイメージは sub と揃える。
 - 制限時間の 10〜15% を残して打ち切る
 - 捕まえない例外は、原因の出ない Scoring Error になる。任意の段階は try で包み、失敗をログに出す
 
-`kaggle-tools` プラグインが入っていれば、その `kaggle-code-competitions` skill に従う。Step 4 の項目の根拠と補助のライブラリがある (下の「併用するもの」)。
+理由と具体的なやり方は [採点の再実行に耐える](references/rerun.md) にある。新しいモデルを提出する前のリハーサルの手順もそこにある。
 
 ### Step 5: push の前に検査する
 
@@ -102,10 +102,11 @@ ERROR が出たら直す。WARN は理由を読んで、直すか、直さない
 - Kaggle Secrets を前提にしない。CLI で push するたびに紐付けが外れる
 - 実行中の run があるのに push しない。新しい push は実行中の run を止める
 
-## 併用するもの
+## 外部のものに頼らない
 
-- [yassineAlouini/kaggle-tools](https://github.com/yassineAlouini/kaggle-tools) (MIT) の `kaggle-code-competitions` skill。AIMO3、BirdCLEF 2026 などの失敗から作られた、再実行に耐えるための規則と補助ライブラリ (`kaggle_tools`、`kt check`) がある。複製せずプラグインとして入れる: `/plugin marketplace add yassineAlouini/kaggle-tools` の後に `/plugin install kaggle-tools@kaggle-tools`。その skill の「既定の GPU は P100」という記述は古く、今は T4 に振り替えられる
-- Kaggle 公式の CLI の skill ([Kaggle/kaggle-cli の skills/](https://github.com/Kaggle/kaggle-cli/tree/main/skills))。コマンドの書式はこれと `kaggle <command> --help` を正とする
+このスキルは、他人のリポジトリのプラグイン、スキル、ライブラリを入れたり、実行時に読んだりしない。相手の意図しない更新で、問題や脆弱性が入り込むのを避けるためである。参考にした資料の知見は、`references/` に自分たちの言葉で書き直し、参照した時点のコミットを出典に残している。
+
+コマンドの書式は `kaggle <command> --help` で確かめる。
 
 ## Examples
 

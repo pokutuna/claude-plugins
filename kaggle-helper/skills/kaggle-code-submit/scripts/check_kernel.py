@@ -115,6 +115,8 @@ def check(kdir: Path, role: str) -> list[str]:
             out.append("WARN submission の書き出しが見当たらない")
         if re.search(r"glob\([^)]*/kaggle/input[^)]*\*\*", src) or re.search(r"rglob\(", src):
             out.append("WARN /kaggle/input を再帰的に走査している。コンペのデータが大きいと数分かかる")
+        if re.search(r"^\s*assert\s", src, re.M):
+            out.append("WARN 素の assert がある。再実行で落ちると原因の出ない Scoring Error になる")
         if "HF_HUB_OFFLINE" not in src and re.search(r"from_pretrained\(", src):
             out.append("WARN from_pretrained を使うなら HF_HUB_OFFLINE=1 か local_files_only=True を付ける")
     for m in sorted(set(re.findall(r"/kaggle/input/[A-Za-z0-9_.\-]+", src))):

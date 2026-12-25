@@ -67,9 +67,9 @@ kaggle-updates ── 一覧して選ぶ
 - deps notebook では `assets/build_deps.py` を実行する。イメージに入っているパッケージを制約にして、新しく入るものだけを wheel にし、`kaggle-deps-lock.txt` に固定する。torch などのプリインストールのパッケージを置き換えない
 - 提出用の notebook では、最初のセルに `assets/install_deps.py` を貼る。lock と違う版や欠けた wheel があれば、例外で止める
 - push の前に `scripts/check_kernel.py` で `kernel-metadata.json` と notebook を検査する
-- 再実行に耐えるための規則は、[yassineAlouini/kaggle-tools](https://github.com/yassineAlouini/kaggle-tools) の `kaggle-code-competitions` skill を併用する
+- 採点の再実行に耐えるための規則は、公開されているスキルなどを読んで、`references/rerun.md` に書き直してある。他人のプラグインやライブラリは入れず、実行時にも読まない
 
-詳しくは [オフライン依存の管理](skills/kaggle-code-submit/references/offline-deps.md) にある。
+詳しくは [オフライン依存の管理](skills/kaggle-code-submit/references/offline-deps.md) と [採点の再実行に耐える](skills/kaggle-code-submit/references/rerun.md) にある。
 
 ## 使い方
 
