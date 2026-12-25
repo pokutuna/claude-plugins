@@ -102,10 +102,10 @@
   "kaggle-helper": {
     "displayName": "Kaggle Helper",
     "shortDescription": "Research Kaggle competitions",
-    "longDescription": "Analyze Kaggle discussions and notebooks, and explore the Meta Kaggle dataset, to research a competition.",
+    "longDescription": "Analyze Kaggle discussions and notebooks, explore the Meta Kaggle dataset, and submit to code competitions with pinned offline dependencies.",
     "developerName": "pokutuna",
     "category": "Productivity",
-    "capabilities": ["Read"],
+    "capabilities": ["Read", "Write"],
     "defaultPrompt": ["Summarize the top discussions for this competition"],
     "brandColor": "#20BEFF"
   },

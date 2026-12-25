@@ -1,6 +1,6 @@
 # kaggle-helper
 
-Kaggle のコンペの discussion と公開 notebook を取り込み、分析とコードの監査の結果を残す Claude Code プラグイン。
+Kaggle のコンペの discussion と公開 notebook を取り込み、分析とコードの監査の結果を残す Claude Code プラグイン。コードコンペの提出と、オフラインで使う依存の固定も扱う。
 
 ## Skills
 
@@ -12,6 +12,7 @@ Kaggle のコンペの discussion と公開 notebook を取り込み、分析と
 | `kaggle-updates` | 開催中のコンペで最近更新されたものを一覧し、未取得と更新ありのものを選んで、`kaggle-fetch`、`kaggle-analyze`、`kaggle-audit` を順に呼ぶ | (呼んだ skill が書く) |
 | `kaggle-changed` | 前回確認したときから `insights.md` が変わった資料を一覧する。確認が済んだら印を進める | `kaggle/reviewed.md` (印を進めたとき) |
 | `meta-kaggle` | 終了済みのコンペの discussion とチームの情報を、Meta Kaggle のデータセットから検索する | `~/.meta-kaggle/` のデータ |
+| `kaggle-code-submit` | コードコンペに、推論コード、依存の wheel、モデルを同梱して提出する。push の前に notebook を検査する | 提出用と deps 用の notebook (assets のスクリプトを使う) |
 
 ```
 kaggle-updates ── 一覧して選ぶ
@@ -59,6 +60,17 @@ kaggle-updates ── 一覧して選ぶ
 
 一覧した資料をどう使うか (アイデアの記録に反映するなど) は、この plugin では決めない。リポジトリの skill から呼ぶときは、`--mark <ファイル>` で用途ごとに別の印を持てる。
 
+## コードコンペの提出
+
+`kaggle-code-submit` は、推論コード (Dataset)、依存の wheel (deps notebook)、重み (Kaggle Models)、提出用の notebook の 4 つに分けて、CLI で提出する。
+
+- deps notebook では `assets/build_deps.py` を実行する。イメージに入っているパッケージを制約にして、新しく入るものだけを wheel にし、`kaggle-deps-lock.txt` に固定する。torch などのプリインストールのパッケージを置き換えない
+- 提出用の notebook では、最初のセルに `assets/install_deps.py` を貼る。lock と違う版や欠けた wheel があれば、例外で止める
+- push の前に `scripts/check_kernel.py` で `kernel-metadata.json` と notebook を検査する
+- 再実行に耐えるための規則は、[yassineAlouini/kaggle-tools](https://github.com/yassineAlouini/kaggle-tools) の `kaggle-code-competitions` skill を併用する
+
+詳しくは [オフライン依存の管理](skills/kaggle-code-submit/references/offline-deps.md) にある。
+
 ## 使い方
 
 ```
@@ -71,6 +83,7 @@ kaggle-updates ── 一覧して選ぶ
 /kaggle-audit vendor/some-solver           # 持ち込んだコードを、実行する前に監査する
 /kaggle-changed                            # 前回の確認から変わった資料を一覧する
 /meta-kaggle                               # 終了済みのコンペの上位解法を調べる
+/kaggle-code-submit kaggle/sub             # 提出用の notebook を検査し、push と提出に進む
 ```
 
 `kaggle-updates` は、候補が 10 件を超えると上位 10 件を選ぶ。discussion は votes 順に選び、notebook は公開スコア上位と votes 上位から交互に選ぶ。votes がそのコンペの 20 位以上のものは、10 件を超えても加える (上限 30 件)。

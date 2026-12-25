@@ -1,7 +1,7 @@
 {
   "name": "kaggle-helper",
-  "description": "Kaggle discussion and notebook analysis commands for competition research",
-  "version": "0.13.0",
+  "description": "Kaggle discussion and notebook analysis, and code competition submission with offline dependencies",
+  "version": "0.14.0",
   "author": {
     "name": "pokutuna"
   },
@@ -10,6 +10,8 @@
     "competition",
     "notebook",
     "discussion",
-    "machine-learning"
+    "machine-learning",
+    "code-competition",
+    "offline"
   ]
 }

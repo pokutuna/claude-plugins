@@ -58,7 +58,7 @@
     },
     {
       "name": "kaggle-helper",
-      "description": "Kaggle competition research: meta-kaggle dataset search, discussion analysis, and notebook analysis",
+      "description": "Kaggle competition research: meta-kaggle dataset search, discussion analysis, notebook analysis, and code competition submission with offline dependencies",
       "source": "./kaggle-helper",
       "homepage": "https://github.com/pokutuna/claude-plugins/tree/main/kaggle-helper"
     },

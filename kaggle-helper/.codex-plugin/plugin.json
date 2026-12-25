@@ -1,7 +1,7 @@
 {
   "name": "kaggle-helper",
-  "version": "0.13.0",
-  "description": "Kaggle discussion and notebook analysis commands for competition research",
+  "version": "0.14.0",
+  "description": "Kaggle discussion and notebook analysis, and code competition submission with offline dependencies",
   "author": {
     "name": "pokutuna"
   },
@@ -10,7 +10,9 @@
     "competition",
     "notebook",
     "discussion",
-    "machine-learning"
+    "machine-learning",
+    "code-competition",
+    "offline"
   ],
   "homepage": "https://github.com/pokutuna/claude-plugins/tree/main/kaggle-helper",
   "repository": "https://github.com/pokutuna/claude-plugins",
@@ -19,11 +21,12 @@
   "interface": {
     "displayName": "Kaggle Helper",
     "shortDescription": "Research Kaggle competitions",
-    "longDescription": "Analyze Kaggle discussions and notebooks, and explore the Meta Kaggle dataset, to research a competition.",
+    "longDescription": "Analyze Kaggle discussions and notebooks, explore the Meta Kaggle dataset, and submit to code competitions with pinned offline dependencies.",
     "developerName": "pokutuna",
     "category": "Productivity",
     "capabilities": [
-      "Read"
+      "Read",
+      "Write"
     ],
     "defaultPrompt": [
       "Summarize the top discussions for this competition"
