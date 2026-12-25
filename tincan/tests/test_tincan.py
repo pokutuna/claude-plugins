@@ -53,7 +53,7 @@ printf "%s" "$5" > queued.tmp && mv queued.tmp queued
         subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
     def env(self, sid, codex=False):
-        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")}
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "TINCAN_ROOM", "TINCAN_NAME")}
         env.update(TINCAN_HOME=str(self.tmp / "home"), PATH=self.path)
         if sid:
             env["CODEX_THREAD_ID" if codex else "CLAUDE_CODE_SESSION_ID"] = sid
@@ -191,6 +191,47 @@ class JoinTest(Base):
         self.assertEqual("", self.run_as("A", "ask", "codex-2", "q").stderr)
 
 
+class JoinAtStartTest(Base):
+    def start(self, sid, command="hook", source="startup", **env):
+        p = subprocess.Popen([BIN, command], cwd=self.repo, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             env={**self.env(sid), "CLAUDE_CODE_ENTRYPOINT": "cli", "TINCAN_ROOM": "r", **env})
+        self.procs.append(p)
+        p.stdin.write(json.dumps({"session_id": sid, "hook_event_name": "SessionStart", "source": source, "cwd": str(self.repo)}))
+        p.stdin.close()
+        p.stdin = None
+        if command == "hook":
+            self.assertEqual(p.wait(10), 0)
+        return p
+
+    def test_session_started_with_a_room_can_be_asked_at_once(self):
+        listener = self.start("A", "listen")  # hook より先に動くことがある
+        time.sleep(1)
+        self.assertIn("You are in room r as claude-1 (worker)", self.start("A", TINCAN_NAME="worker").stdout.read())
+        self.run_as(None, "ask", "--room", "r", "worker", "状況は?")
+        self.assertIn("状況は?", self.received(listener))
+        self.assertNoHookError()
+
+    def test_session_that_left_does_not_join_again(self):
+        self.start("A")
+        self.run_as("A", "leave")
+        for source in ("compact", "resume"):
+            self.assertEqual(self.start("A", source=source).stdout.read(), "")
+        self.assertIn("has not joined a room", self.run_as("A", "members", check=False).stderr)
+
+    def test_agents_started_inside_the_session_do_not_join(self):
+        self.start("A")
+        self.assertEqual(self.start("B", CLAUDE_CODE_ENTRYPOINT="sdk-cli").stdout.read(), "")
+        self.assertEqual(self.start("C", CLAUDE_CODE_SESSION_ID="A").stdout.read(), "")  # Codex には、外側の Claude Code の ID が渡る
+        out = self.run_as("A", "members").stdout
+        self.assertIn("claude-1", out)
+        self.assertNotIn("-2", out)
+
+    def test_unusable_name_is_shown_to_the_user(self):
+        out = json.loads(self.start("A", TINCAN_NAME="claude-9").stdout.read())
+        self.assertIn("reserved", out["systemMessage"])
+        self.assertIn("has not joined a room", self.run_as("A", "members", check=False).stderr)
+
+
 class RoomIsolationTest(Base):
     def test_rooms_do_not_share_messages(self):
         for sid, room, name in (("A", "r1", "lead"), ("B", "r1", "reviewer"), ("C", "r2", "lead"), ("D", "r2", "reviewer")):
@@ -252,6 +293,18 @@ class AskTest(Base):
         self.assertNotIn("not delivered yet", self.run_as("A", "log").stdout)
         self.assertEqual(self.idle("B").wait(10), 2)
         self.assertNotIn("not delivered yet", self.run_as("B", "log").stdout)
+
+    def test_log_shows_one_message_of_the_room_by_number(self):
+        self.run_as("C", "join", "other")
+        self.run_as("A", "post", "一つ目")
+        self.run_as("A", "post", "二つ目\n続き")
+        self.run_as("C", "post", "別のルーム")
+        out = self.run_as("B", "log", "2").stdout
+        self.assertIn("二つ目\n続き", out)
+        self.assertNotIn("一つ目", out)
+        r = self.run_as("B", "log", "3", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("別のルーム", r.stdout + r.stderr)
 
     def test_post_starts_no_turn_and_comes_with_the_next_message(self):
         to_b = self.idle("B")
