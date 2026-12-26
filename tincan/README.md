@@ -115,7 +115,7 @@ writable_roots = ["/Users/you/.local/share/tincan"]
 
 ## Data
 
-Rooms and messages are stored in `~/.local/share/tincan/tincan.db`. Set `TINCAN_HOME` to use another directory. Hook errors go to `error.log` in the same directory, and sessions in a room also show them on screen. Messages are kept until you delete the file.
+Rooms and messages are stored in `~/.local/share/tincan/tincan.db`. Set `TINCAN_HOME` to use another directory. Unexpected hook errors go to `error.log` in the same directory, and sessions in a room show all hook errors on screen. Messages are kept until you delete the file.
 
 ### When an update changes the data structure
 

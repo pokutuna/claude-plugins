@@ -848,15 +848,16 @@ def concerns(data):
 
 
 def run_hook(command, data=None):
-    """Run a hook. A failure does not stop the session; it is logged, and shown on screen if the session uses tincan."""
+    """Run a hook. A failure does not stop the session; it is shown on screen if the session uses tincan, and logged if unexpected."""
     if not DB.exists() and not os.environ.get("TINCAN_ROOM"):
         return 0
     try:
         data = data or json.load(sys.stdin)
         return command(connect(), data) or 0
     except Exception as e:
-        with open(HOME / "error.log", "a") as f:
-            f.write(time.strftime("%F %T ") + traceback.format_exc() + "\n")
+        if not isinstance(e, Error):  # an Error is expected, such as a version mismatch, and every session would log it on every turn
+            with open(HOME / "error.log", "a") as f:
+                f.write(time.strftime("%F %T ") + traceback.format_exc() + "\n")
         # Both agents can show a message from these events
         if command is cmd_hook and data and data["hook_event_name"] in ("SessionStart", "UserPromptSubmit", "Stop") and concerns(data):
             text = e if isinstance(e, Error) else f"Messages may not arrive in this session because of an error: {e}\nIf this keeps appearing, close the session and resume it. Details are in {HOME / 'error.log'}"

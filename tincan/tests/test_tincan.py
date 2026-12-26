@@ -804,6 +804,7 @@ class DatabaseTest(Base):
         self.assertIn("tincan migrate", r.stderr)
         self.assertRegex(self.shown("A"), r"TINCAN_HOME=\S+/home \S+/tincan migrate")
         self.assertEqual("", self.shown("not-joined"))
+        self.assertFalse((self.tmp / "home" / "error.log").exists())
         self.assertEqual(before, list(db.iterdump()))
 
         self.assertIn("r: claude-1", self.run_as(None, "migrate").stdout)
@@ -851,6 +852,7 @@ class DatabaseTest(Base):
         self.addCleanup(db.close)
         db.execute("CREATE TRIGGER broken BEFORE UPDATE ON members BEGIN SELECT RAISE(ABORT, 'disk problem'); END")
         self.assertIn("disk problem", self.shown("A"))
+        self.assertIn("disk problem", (self.tmp / "home" / "error.log").read_text())
         db.execute("DROP TRIGGER broken")
 
     def test_connects_while_another_process_writes_new_db(self):
