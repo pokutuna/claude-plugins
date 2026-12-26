@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import signal
 import sqlite3
@@ -29,6 +30,7 @@ NAME_RE = re.compile(r"^\w[\w.-]*$")
 ID_RE = re.compile(r"^(claude|codex)-\d+$")
 TAG_RE = re.compile(r"\[tincan #(\d+)\]")
 
+# To change the structure, edit SCHEMA and append a step to MIGRATIONS
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS rooms (
   name TEXT PRIMARY KEY,
@@ -42,7 +44,7 @@ CREATE TABLE IF NOT EXISTS members (
   session_id TEXT NOT NULL,
   joined INTEGER NOT NULL,
   state TEXT NOT NULL,         -- working / idle / paused / gone
-  state_at REAL NOT NULL,      -- when the state was last recorded, even if it did not change
+  state_at REAL,               -- when the state was last recorded, even if it did not change
   background TEXT,             -- background work left running when the last turn ended
   reply TEXT,                  -- last message of the last turn, whoever it was for
   reply_at REAL,
@@ -75,6 +77,17 @@ CREATE INDEX IF NOT EXISTS messages_recipient ON messages (room, recipient, deli
 CREATE INDEX IF NOT EXISTS messages_reply ON messages (reply_to);
 """
 
+# Steps that bring a DB made by an older version up to SCHEMA. user_version in the DB counts the steps applied.
+# Never edit a released step, and do not delete data in one
+MIGRATIONS = [
+    # 1 (0.1.9): how long a member has been in its state, and its last message
+    ["ALTER TABLE members ADD COLUMN state_at REAL",
+     "ALTER TABLE members ADD COLUMN background TEXT",
+     "ALTER TABLE members ADD COLUMN reply TEXT",
+     "ALTER TABLE members ADD COLUMN reply_at REAL",
+     "ALTER TABLE members ADD COLUMN reply_to INTEGER"],
+]
+
 # questions that have received neither an answer nor a reason there is none
 OPEN = "type = 'question' AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.reply_to = messages.id)"
 
@@ -83,7 +96,7 @@ class Error(Exception):
     pass
 
 
-def connect():
+def open_db():
     # The DB holds whole conversations, so only the owner may read it. WAL files inherit its permissions
     HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
     DB.touch(mode=0o600)
@@ -97,25 +110,64 @@ def connect():
             if "locked" not in str(e) or retry == 99:
                 raise
             time.sleep(0.05)
-    check_schema(db)
-    db.executescript(SCHEMA)
     return db
 
 
-def check_schema(db):
-    """Raise an error if the columns show that another version made the DB."""
-    current = sqlite3.connect(":memory:")
-    current.executescript(SCHEMA)
-    for table in ("rooms", "members", "messages"):
-        have, want = ({c[1] for c in d.execute(f"PRAGMA table_info({table})")} for d in (db, current))
-        if have and have != want:
-            raise Error(f"""A tincan update changed the data structure, so the existing {DB} can no longer be used.
-Report this to the user. Recreating it erases all rooms and messages, so do not delete it unless the user tells you to.
+def is_new(db):
+    return not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'members'").fetchone()
 
-To recreate it:
-  1. Close every session that has joined a room
-  2. rm {DB}*
-  3. Join again in each session""")
+
+def version_of(db):
+    return db.execute("PRAGMA user_version").fetchone()[0]
+
+
+def connect():
+    """Open the DB, creating it if needed. Raise an error, leaving it as it is, if another version made it."""
+    db = open_db()
+    if is_new(db):  # record the version together with the tables, so that no other process sees one without the other
+        db.executescript(f"BEGIN IMMEDIATE; {SCHEMA} PRAGMA user_version = {len(MIGRATIONS)}; COMMIT;")
+    if version_of(db) < len(MIGRATIONS):
+        home = f"TINCAN_HOME={shlex.quote(str(HOME.resolve()))} " if os.environ.get("TINCAN_HOME") else ""  # the user's shell may not have it
+        raise Error(f"""The plugin was updated and its database needs migrating. Messages will not arrive until then.
+When no session is in the middle of a task, run this in a shell, or ask the agent to run it. Rooms and messages are kept:
+  {home}{shlex.quote(str(pathlib.Path(__file__).resolve()))} migrate
+(Agents: run it only when the user asks you to)""")
+    check_not_newer(db)
+    return db
+
+
+def check_not_newer(db):
+    if version_of(db) > len(MIGRATIONS):
+        raise Error("The tincan database has been migrated to a newer version, so messages will not arrive in this session. "
+                    "Close this session and resume it. If this message still appears, update the tincan plugin")
+
+
+def cmd_migrate(db, args):
+    check_not_newer(db)
+    if is_new(db) or version_of(db) == len(MIGRATIONS):
+        print("No migration is needed")
+        return
+    path = HOME / time.strftime("tincan.db.bak-%Y%m%d-%H%M%S")
+    path.touch(mode=0o600, exist_ok=False)  # never overwrite a backup
+    backup = sqlite3.connect(str(path))
+    db.backup(backup)
+    backup.close()
+    print(f"Backed up the database to {path}", flush=True)
+    try:
+        with tx(db):
+            for step in MIGRATIONS[version_of(db):]:
+                for sql in step:
+                    db.execute(sql)
+            # A listener of the old version keeps its connection and would take questions that its session can no longer answer
+            db.execute("UPDATE members SET listener = NULL")
+            db.execute(f"PRAGMA user_version = {len(MIGRATIONS)}")
+    except sqlite3.Error as e:
+        raise Error(f"The migration failed, and the database was left as it was: {e}")
+    print("Migrated the database. All rooms and messages are kept")
+    active = [m for (room,) in db.execute("SELECT name FROM rooms").fetchall() for m in members(db, room) if is_active(m)]
+    if active:
+        print("Close and resume these sessions if they were started before the update. Until then, messages do not arrive there:")
+        print("\n".join(f"  {m['room']}: {label(m)}" for m in active))
 
 
 @contextmanager
@@ -214,7 +266,8 @@ def describe(m, me=None):
     you = " (this session)" if me and m["id"] == me["id"] else ""
     state = state_of(m)
     background = f", background: {m['background']}" if state == "idle" and m["background"] else ""
-    return f"  {label(m)}  {state} {elapsed(m['state_at'])}{background}  {m['cwd']}{you}"
+    since = f" {elapsed(m['state_at'])}" if m["state_at"] else ""  # not recorded yet if the DB has just been migrated
+    return f"  {label(m)}  {state}{since}{background}  {m['cwd']}{you}"
 
 
 def describe_tasks(tasks):
@@ -534,7 +587,7 @@ def cmd_read(db, args):
     room, _ = context(db, args)
     m = resolve(db, room, args.member, None)
     if not m["reply"]:
-        raise Error(f"{label(m)} has not ended a turn with a message since it joined")
+        raise Error(f"No message from {label(m)} has been recorded yet. It is recorded each time a turn ends")
     at = time.strftime("%m-%d %H:%M:%S", time.localtime(m["reply_at"]))
     q = db.execute("SELECT sender FROM messages WHERE id = ?", (m["reply_to"],)).fetchone()
     answer = f", answer to #{m['reply_to']} from {q['sender']}" if q else ""
@@ -785,15 +838,29 @@ def codex_queue(session_id, text):
     return r.stderr.strip() if r.returncode != 0 else None
 
 
+def concerns(data):
+    """Return whether the session is in a room or was started to join one, even if connect() does not accept the DB."""
+    try:
+        db = sqlite3.connect(str(DB), timeout=1)
+        return bool(db.execute("SELECT 1 FROM members WHERE session_id = ? AND joined = 1", (data["session_id"],)).fetchone() or joins_at_start(db, data))
+    except sqlite3.Error:
+        return False
+
+
 def run_hook(command, data=None):
-    """Run a hook, only logging exceptions so that a failure does not stop the session."""
+    """Run a hook. A failure does not stop the session; it is logged, and shown on screen if the session uses tincan."""
     if not DB.exists() and not os.environ.get("TINCAN_ROOM"):
         return 0
     try:
-        return command(connect(), data or json.load(sys.stdin)) or 0
-    except Exception:
+        data = data or json.load(sys.stdin)
+        return command(connect(), data) or 0
+    except Exception as e:
         with open(HOME / "error.log", "a") as f:
             f.write(time.strftime("%F %T ") + traceback.format_exc() + "\n")
+        # Both agents can show a message from these events
+        if command is cmd_hook and data and data["hook_event_name"] in ("SessionStart", "UserPromptSubmit", "Stop") and concerns(data):
+            text = e if isinstance(e, Error) else f"Messages may not arrive in this session because of an error: {e}\nIf this keeps appearing, close the session and resume it. Details are in {HOME / 'error.log'}"
+            print(json.dumps({"systemMessage": f"tincan: {text}"}))
         return 0
 
 
@@ -836,10 +903,11 @@ def main(argv):
     s = add("log", cmd_log, "show the latest messages in the room, or one by its number", room=True)
     s.add_argument("number", nargs="?", type=int, help="show only the message with this number")
     s.add_argument("--limit", type=int, default=20)
+    add("migrate", cmd_migrate, "bring the database up to date after a plugin update, keeping its contents; agents run it only when the user asks")
 
     args = p.parse_args(argv)
     try:
-        return args.func(connect(), args) or 0
+        return args.func(open_db() if args.func is cmd_migrate else connect(), args) or 0
     except Error as e:
         print(f"tincan: {e}", file=sys.stderr)
     except (sqlite3.OperationalError, OSError) as e:
