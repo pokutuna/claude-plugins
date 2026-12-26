@@ -598,6 +598,79 @@ class AskTest(Base):
         self.assertIn("Question from the user", listener.stderr.read())
 
 
+class StatusTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.run_as("A", "join", "r")
+        self.run_as("B", "join", "r", "worker")
+
+    def line(self, member="claude-2"):
+        return next(l for l in self.run_as("A", "members").stdout.splitlines() if member in l)
+
+    def rewind(self, seconds):
+        """Make everything recorded so far look that much older."""
+        db = sqlite3.connect(self.tmp / "home" / "tincan.db")
+        with db:
+            db.execute("UPDATE members SET state_at = state_at - ?, reply_at = reply_at - ?", (seconds, seconds))
+        db.close()
+
+    def test_members_shows_how_long_a_member_has_waited_and_for_what(self):
+        self.hook("B", "Stop", last_assistant_message="x", background_tasks=[
+            {"type": "shell", "status": "running", "description": "Wait for\nthe job"}, {"type": "monitor", "command": "tail -f log"}])
+        self.rewind(10 * 3600 + 46 * 60)
+        self.assertIn('idle 10h46m, background: shell "Wait for the job", monitor "tail -f log"  ', self.line())
+        self.hook("B", "UserPromptSubmit", prompt="x")
+        self.assertRegex(self.line(), r"working \ds  /")
+        self.hook("B", "Stop", last_assistant_message="x", background_tasks=[])
+        self.assertRegex(self.line(), r"idle \ds  /")
+
+    def test_background_work_is_forgotten_when_the_session_restarts(self):
+        self.hook("B", "Stop", background_tasks=[{"type": "shell", "description": "job"}])
+        self.hook("B", "SessionStart", source="resume")
+        self.assertNotIn("background", self.line())
+
+    def test_read_shows_the_last_message_without_sending_anything(self):
+        r = self.run_as("A", "read", "worker", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("has not ended a turn", r.stderr)
+        self.hook("B", "Stop", last_assistant_message="4 時頃に終わる見込み")
+        self.rewind(7200)
+        self.hook("B", "UserPromptSubmit", prompt="続けて")
+        out = self.run_as("A", "read", "worker").stdout
+        self.assertIn("4 時頃に終わる見込み", out)
+        self.assertRegex(out, r"\(2h0m ago\), now working")
+        self.assertIn("No messages yet", self.run_as("A", "log").stdout)
+
+    def test_read_tells_an_answer_from_an_interim_reply(self):
+        to_b = self.idle("B")
+        self.run_as("A", "ask", "worker", "q")
+        self.hook("B", "UserPromptSubmit", prompt=self.received(to_b))
+        self.hook("B", "Stop", last_assistant_message="調査中", background_tasks=[{"type": "subagent"}])
+        out = self.run_as("A", "read", "worker").stdout
+        self.assertIn("調査中", out)
+        self.assertNotIn("answer to", out)
+        self.hook("B", "UserPromptSubmit", prompt="result")
+        self.hook("B", "Stop", last_assistant_message="完了")
+        out = self.run_as("A", "read", "worker").stdout
+        self.assertIn("answer to #1 from claude-1", out)
+        self.assertIn("完了", out)
+
+    def test_interrupted_turn_keeps_the_previous_message(self):
+        self.hook("B", "Stop", last_assistant_message="前の返答")
+        self.hook("B", "UserPromptSubmit", prompt="x")
+        self.hook("B", "Interrupt")
+        out = self.run_as("A", "read", "worker").stdout
+        self.assertIn("前の返答", out)
+        self.assertIn("now paused", out)
+
+    def test_other_rooms_cannot_be_read(self):
+        self.run_as("C", "join", "other")
+        self.hook("C", "Stop", last_assistant_message="secret")
+        r = self.run_as("A", "read", "claude-1", "--room", "other", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("secret", r.stdout + r.stderr)
+
+
 class ListenIntervalTest(Base):
     """How often a listener checks the DB."""
 

@@ -90,6 +90,8 @@ Claude Code (haiku) に、バックグラウンドのサブエージェントを
 - サブエージェントが終わると、結果を `<agent-message>` で囲んだ `prompt` で `UserPromptSubmit` が届き、次のターンが始まった。そのターンの `Stop` では `background_tasks` が空だった
 - 実行中のサブエージェントをユーザーが `ctrl+x ctrl+k` で止めると、停止を知らせる通知で次のターンが始まり、`Stop` が届いた
 
+2026-12-26 に Claude Code 2.1.358 (haiku) で、`description` を付けたシェルをバックグラウンドで動かしたままターンを終えさせた。`Stop` の `background_tasks` には、`type` が `shell` で、付けた `description` を持つ項目だけが入っていた。同時に動いていた tincan の待ち受けの hook は入っていなかった。
+
 ### 待ち受けで始まったターンの `stop_hook_active`
 
 Claude Code (haiku) で、`Stop` に登録した `asyncRewake` の hook から始まったターンの `Stop` では、`stop_hook_active` が最初から `true` だった。ユーザーの入力で始まったターンでは `false` だった。別の `Stop` hook がターンを続けさせた場合は、続ける前と後の 2 回 `Stop` が届いた。
