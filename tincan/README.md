@@ -85,16 +85,21 @@ Agents use `bin/tincan`. You can also run it in a shell, adding `--room ROOM`.
 | `tincan ask --wait TO MESSAGE` | Wait for the answer, up to 100 seconds (`--timeout`). A later answer arrives as a message |
 | `tincan post MESSAGE` | Tell the whole room something that needs no answer. Starts no turn; each member sees it with their next message |
 | `tincan rooms` | List active rooms, nearest first |
-| `tincan members` | List the members of the room |
+| `tincan members` | List the members of the room, how long each has been working or idle, and any background work it left running (Claude Code only) |
+| `tincan read MEMBER` | Show the last message a member ended a turn with, without starting its turn |
 | `tincan log` | Show the latest 20 messages in the room (`--limit`) |
 | `tincan log NUMBER` | Show only the message with that number |
+| `tincan migrate` | Bring the database up to date after a plugin update. See [below](#when-an-update-changes-the-data-structure) |
 
-`TO` is a member ID such as `codex-2`, or a name.
+`TO` and `MEMBER` are a member ID such as `codex-2`, or a name.
+
+`members` cannot tell a long task from a session waiting for your approval. Both show as `working`.
 
 ## Rooms and visibility
 
 - Messages never cross rooms, and a session can be in only one room at a time.
 - Within a room, every member can read all messages with `tincan log`, whoever they were sent to. This includes messages from before they joined.
+- Every member can also read the last message of each other's latest turn with `tincan read`, even if it was written for you and not for the room. Only turns that end after joining are recorded, and each one replaces the one before.
 - Room names are shared across the whole machine, so `/tincan:join review` in two unrelated repositories joins the same room. `join` tells you when a room has members from another repository.
 
 ## Codex
@@ -110,15 +115,15 @@ writable_roots = ["/Users/you/.local/share/tincan"]
 
 ## Data
 
-Rooms and messages are stored in `~/.local/share/tincan/tincan.db`. Set `TINCAN_HOME` to use another directory. Hook errors go to `error.log` in the same directory. Messages are kept until you delete the file.
+Rooms and messages are stored in `~/.local/share/tincan/tincan.db`. Set `TINCAN_HOME` to use another directory. Hook errors go to `error.log` in the same directory, and sessions in a room also show them on screen. Messages are kept until you delete the file.
 
 ### When an update changes the data structure
 
-There is no migration. If the database was made by a version with a different structure, `tincan` stops with an error that says so, and joined sessions stop receiving messages. The old file is left as it is. To start over, which deletes all rooms and messages:
+After such an update, sessions in a room show a message with a `tincan migrate` command. Nothing is changed until you run it, in a shell or by asking the agent, so choose a time when no session is in the middle of a task. `migrate` backs up the database first, then updates it. Rooms and messages are kept.
 
-1. Close every session that has joined a room.
-2. Run `rm ~/.local/share/tincan/tincan.db*`.
-3. Join again in each session.
+Sessions started before the update stop receiving messages once you migrate, so close and resume them. A question being answered at that moment gets no answer; ask it again.
+
+The backup, `tincan.db.bak-*` in the same directory, contains your messages. Delete it when you no longer need it.
 
 ## Development
 

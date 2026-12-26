@@ -15,6 +15,49 @@ from unittest import mock
 BIN = str(pathlib.Path(__file__).resolve().parent.parent / "bin" / "tincan")
 
 
+# The structure of 0.1.8, before the DB recorded its version. Do not update it; migrations start from here
+SCHEMA_0 = """
+CREATE TABLE IF NOT EXISTS rooms (
+  name TEXT PRIMARY KEY,
+  created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS members (
+  room TEXT NOT NULL,
+  id TEXT NOT NULL,
+  name TEXT,
+  kind TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  joined INTEGER NOT NULL,
+  state TEXT NOT NULL,
+  cwd TEXT NOT NULL,
+  worktree TEXT NOT NULL,
+  repo TEXT,
+  pid INTEGER,
+  listener INTEGER,
+  answering INTEGER,
+  turn TEXT,
+  seen INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (room, id),
+  UNIQUE (room, session_id)
+);
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  room TEXT NOT NULL,
+  sender TEXT NOT NULL,
+  recipient TEXT NOT NULL,
+  type TEXT NOT NULL,
+  body TEXT NOT NULL,
+  reply_to INTEGER,
+  created_at REAL NOT NULL,
+  delivered_at REAL,
+  waiting_until REAL NOT NULL DEFAULT 0,
+  parent INTEGER
+);
+CREATE INDEX IF NOT EXISTS messages_recipient ON messages (room, recipient, delivered_at);
+CREATE INDEX IF NOT EXISTS messages_reply ON messages (reply_to);
+"""
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -225,6 +268,13 @@ class JoinAtStartTest(Base):
         out = self.run_as("A", "members").stdout
         self.assertIn("claude-1", out)
         self.assertNotIn("-2", out)
+
+    def test_failure_to_open_the_db_is_shown_to_the_user(self):
+        self.run_as("B", "join")
+        db = sqlite3.connect(self.tmp / "home" / "tincan.db")
+        self.addCleanup(db.close)
+        db.execute("PRAGMA user_version = 0")
+        self.assertIn("tincan migrate", json.loads(self.start("A").stdout.read())["systemMessage"])
 
     def test_unusable_name_is_shown_to_the_user(self):
         out = json.loads(self.start("A", TINCAN_NAME="claude-9").stdout.read())
@@ -598,6 +648,79 @@ class AskTest(Base):
         self.assertIn("Question from the user", listener.stderr.read())
 
 
+class StatusTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.run_as("A", "join", "r")
+        self.run_as("B", "join", "r", "worker")
+
+    def line(self, member="claude-2"):
+        return next(l for l in self.run_as("A", "members").stdout.splitlines() if member in l)
+
+    def rewind(self, seconds):
+        """Make everything recorded so far look that much older."""
+        db = sqlite3.connect(self.tmp / "home" / "tincan.db")
+        with db:
+            db.execute("UPDATE members SET state_at = state_at - ?, reply_at = reply_at - ?", (seconds, seconds))
+        db.close()
+
+    def test_members_shows_how_long_a_member_has_waited_and_for_what(self):
+        self.hook("B", "Stop", last_assistant_message="x", background_tasks=[
+            {"type": "shell", "status": "running", "description": "Wait for\nthe job"}, {"type": "monitor", "command": "tail -f log"}])
+        self.rewind(10 * 3600 + 46 * 60)
+        self.assertIn('idle 10h46m, background: shell "Wait for the job", monitor "tail -f log"  ', self.line())
+        self.hook("B", "UserPromptSubmit", prompt="x")
+        self.assertRegex(self.line(), r"working \ds  /")
+        self.hook("B", "Stop", last_assistant_message="x", background_tasks=[])
+        self.assertRegex(self.line(), r"idle \ds  /")
+
+    def test_background_work_is_forgotten_when_the_session_restarts(self):
+        self.hook("B", "Stop", background_tasks=[{"type": "shell", "description": "job"}])
+        self.hook("B", "SessionStart", source="resume")
+        self.assertNotIn("background", self.line())
+
+    def test_read_shows_the_last_message_without_sending_anything(self):
+        r = self.run_as("A", "read", "worker", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("has been recorded yet", r.stderr)
+        self.hook("B", "Stop", last_assistant_message="4 時頃に終わる見込み")
+        self.rewind(7200)
+        self.hook("B", "UserPromptSubmit", prompt="続けて")
+        out = self.run_as("A", "read", "worker").stdout
+        self.assertIn("4 時頃に終わる見込み", out)
+        self.assertRegex(out, r"\(2h0m ago\), now working")
+        self.assertIn("No messages yet", self.run_as("A", "log").stdout)
+
+    def test_read_tells_an_answer_from_an_interim_reply(self):
+        to_b = self.idle("B")
+        self.run_as("A", "ask", "worker", "q")
+        self.hook("B", "UserPromptSubmit", prompt=self.received(to_b))
+        self.hook("B", "Stop", last_assistant_message="調査中", background_tasks=[{"type": "subagent"}])
+        out = self.run_as("A", "read", "worker").stdout
+        self.assertIn("調査中", out)
+        self.assertNotIn("answer to", out)
+        self.hook("B", "UserPromptSubmit", prompt="result")
+        self.hook("B", "Stop", last_assistant_message="完了")
+        out = self.run_as("A", "read", "worker").stdout
+        self.assertIn("answer to #1 from claude-1", out)
+        self.assertIn("完了", out)
+
+    def test_interrupted_turn_keeps_the_previous_message(self):
+        self.hook("B", "Stop", last_assistant_message="前の返答")
+        self.hook("B", "UserPromptSubmit", prompt="x")
+        self.hook("B", "Interrupt")
+        out = self.run_as("A", "read", "worker").stdout
+        self.assertIn("前の返答", out)
+        self.assertIn("now paused", out)
+
+    def test_other_rooms_cannot_be_read(self):
+        self.run_as("C", "join", "other")
+        self.hook("C", "Stop", last_assistant_message="secret")
+        r = self.run_as("A", "read", "claude-1", "--room", "other", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("secret", r.stdout + r.stderr)
+
+
 class ListenIntervalTest(Base):
     """How often a listener checks the DB."""
 
@@ -652,17 +775,83 @@ class DatabaseTest(Base):
         home = self.tmp / "home"
         self.assertEqual([oct(p.stat().st_mode & 0o777) for p in (home, home / "tincan.db")], ["0o700", "0o600"])
 
-    def test_db_with_another_structure_is_reported_and_kept(self):
-        self.run_as("A", "join", "r")
-        db = sqlite3.connect(self.tmp / "home" / "tincan.db")
+    def old_db(self):
+        """Create a DB as 0.1.8 left it, with session A in room r, and return a connection to it."""
+        home = self.tmp / "home"
+        home.mkdir()
+        db = sqlite3.connect(home / "tincan.db", isolation_level=None)
         self.addCleanup(db.close)
-        db.execute("ALTER TABLE members RENAME COLUMN state TO old_state")
-        db.commit()
+        db.executescript(SCHEMA_0)
+        db.execute("INSERT INTO rooms VALUES ('r', 1)")
+        db.execute("INSERT INTO members (room, id, kind, session_id, joined, state, cwd, worktree) VALUES ('r', 'claude-1', 'claude', 'A', 1, 'idle', '/x', '/x')")
+        db.execute("INSERT INTO messages (room, sender, recipient, type, body, created_at) VALUES ('r', 'claude-1', 'all', 'post', '記録', 1)")
+        return db
+
+    def structure(self, db):
+        tables = {t: sorted(r[1:] for r in db.execute(f"PRAGMA table_info({t})")) for t in ("rooms", "members", "messages")}
+        return tables, sorted(db.execute("SELECT name, sql FROM sqlite_master WHERE type = 'index'"), key=str), db.execute("PRAGMA user_version").fetchone()
+
+    def shown(self, sid, event="UserPromptSubmit"):
+        out = self.hook(sid, event).stdout.read()
+        return json.loads(out)["systemMessage"] if out else ""
+
+    def test_old_db_is_left_alone_until_the_user_migrates_it(self):
+        db = self.old_db()
+        db.execute("UPDATE members SET listener = ?", (os.getpid(),))
+        before = list(db.iterdump())
         r = self.run_as("A", "members", check=False)
         self.assertEqual(r.returncode, 1)
-        self.assertIn("changed the data structure", r.stderr)
-        self.hook("A", "Stop")  # hooks must not stop the session
-        self.assertEqual(db.execute("SELECT id FROM members").fetchall(), [("claude-1",)])
+        self.assertIn("tincan migrate", r.stderr)
+        self.assertRegex(self.shown("A"), r"TINCAN_HOME=\S+/home \S+/tincan migrate")
+        self.assertEqual("", self.shown("not-joined"))
+        self.assertEqual(before, list(db.iterdump()))
+
+        self.assertIn("r: claude-1", self.run_as(None, "migrate").stdout)
+        self.assertEqual((None,), db.execute("SELECT listener FROM members").fetchone())  # the old listener stops
+        self.assertEqual("", self.shown("A"))
+        self.assertIn("claude-1  working", self.run_as("A", "members").stdout)
+        self.assertIn("記録", self.run_as("A", "log").stdout)
+        [backup] = (self.tmp / "home").glob("tincan.db.bak-*")
+        self.assertEqual(oct(backup.stat().st_mode & 0o777), "0o600")
+        saved = sqlite3.connect(backup)
+        self.addCleanup(saved.close)
+        self.assertEqual(before, list(saved.iterdump()))
+        self.assertIn("No migration is needed", self.run_as("A", "migrate").stdout)
+
+    def test_migrated_db_has_the_same_structure_as_a_new_one(self):
+        old = self.old_db()
+        self.run_as(None, "migrate")
+        migrated = self.structure(old)
+        (self.tmp / "home").rename(self.tmp / "old")
+        self.run_as("A", "join")
+        new = sqlite3.connect(self.tmp / "home" / "tincan.db")
+        self.addCleanup(new.close)
+        self.assertEqual(migrated, self.structure(new))
+
+    def test_failed_migration_changes_nothing(self):
+        db = self.old_db()
+        db.execute("ALTER TABLE members ADD COLUMN reply_to INTEGER")  # makes the last statement fail
+        before = self.structure(db)
+        r = self.run_as(None, "migrate", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("left as it was", r.stderr)
+        self.assertEqual(before, self.structure(db))
+
+    def test_session_running_an_older_version_is_told_to_resume(self):
+        self.run_as("A", "join")
+        db = sqlite3.connect(self.tmp / "home" / "tincan.db")
+        self.addCleanup(db.close)
+        db.execute("PRAGMA user_version = 999")
+        self.assertIn("resume it", self.shown("A", "Stop"))
+        self.assertIn("resume it", self.run_as("A", "migrate", check=False).stderr)
+
+    def test_other_hook_errors_are_shown_too(self):
+        self.run_as("A", "join")
+        db = sqlite3.connect(self.tmp / "home" / "tincan.db")
+        self.addCleanup(db.close)
+        db.execute("CREATE TRIGGER broken BEFORE UPDATE ON members BEGIN SELECT RAISE(ABORT, 'disk problem'); END")
+        self.assertIn("disk problem", self.shown("A"))
+        db.execute("DROP TRIGGER broken")
 
     def test_connects_while_another_process_writes_new_db(self):
         home = self.tmp / "home"
