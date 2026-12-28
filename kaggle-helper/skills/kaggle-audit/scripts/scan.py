@@ -23,7 +23,8 @@ Notebooks are scanned cell by cell, without outputs. Code cells get the Python a
 patterns, because they often carry C++ source in a string or a %%writefile cell. Markdown
 cells are only checked for instructions aimed at an AI.
 
-Long base64 strings are decoded, decompressed (gzip, zlib, xz, bz2) and, when the result is
+Long base64 strings, and long quoted base85 (b85encode) strings, are decoded, decompressed
+(gzip, zlib, xz, bz2) and, when the result is
 text, scanned too: notebooks carry whole source files this way. Such matches are shown with
 `(展開)`. A string that does not become text, is nested more than MAX_UNPACK_DEPTH deep, or of
 which only a part was scanned, is reported as such and needs to be looked into.
@@ -163,6 +164,14 @@ BLOB_RE = re.compile(
     rf"[A-Za-z0-9+/_-]{{40,}}={{0,2}}(?:(?:\\?\r?\n|{QUOTED_JOIN})[A-Za-z0-9+/_-]+={{0,2}})*"
 )
 
+# base85 (base64.b85encode) の文字列。記号が多いので、引用符の直後から始まるものだけを拾う
+B85_CHAR = r"[0-9A-Za-z!#$%&()*+\-;<=>?@^_`{|}~]"
+B85_RE = re.compile(
+    rf"""["'](?:\\?\r?\n)?({B85_CHAR}+(?:(?:\\?\r?\n|{QUOTED_JOIN}){B85_CHAR}+)*)(?=(?:\\?\r?\n)?["'])"""
+)
+# base64 (urlsafe を含む) に無い文字。これが 1 つも無いものは base64 として読む
+B85_ONLY_RE = re.compile(r"[!#$%&()*;<>?@^`{|}~]")
+
 BINARY_MAGIC = {
     b"\x89PNG": "PNG 画像",
     b"\xff\xd8\xff": "JPEG 画像",
@@ -194,14 +203,20 @@ def decompress(data: bytes) -> tuple[bytes, bool]:
     return out, d.eof and not d.unused_data
 
 
-def unpack(blob: str) -> tuple[str | None, str]:
-    """The text inside a base64 string, or None when it is not text, and a note on what it is."""
+def decode(blob: str, encoding: str) -> bytes:
     raw = re.sub(QUOTED_JOIN, "", blob)
+    if encoding == "base85":
+        return base64.b85decode(re.sub(r"[\s\\]", "", raw))
     raw = re.sub(r"[\s\\=]", "", raw).replace("-", "+").replace("_", "/")
+    return base64.b64decode(raw + "=" * (-len(raw) % 4))
+
+
+def unpack(blob: str, encoding: str = "base64") -> tuple[str | None, str]:
+    """The text inside an encoded string, or None when it is not text, and a note on what it is."""
     try:
-        data, whole = decompress(base64.b64decode(raw + "=" * (-len(raw) % 4)))
+        data, whole = decompress(decode(blob, encoding))
     except (binascii.Error, ValueError, zlib.error, lzma.LZMAError, OSError, EOFError):
-        return None, "base64 として展開できない"
+        return None, f"{encoding} として展開できない"
     for magic, name in BINARY_MAGIC.items():
         if data.startswith(magic):
             return None, f"展開すると {name}。中は走査していない"
@@ -225,22 +240,43 @@ def unpack(blob: str) -> tuple[str | None, str]:
     return text, f"展開すると {len(text)} 字のテキスト。先頭: {text[:60]!r}"
 
 
+def find_blobs(text: str) -> list[tuple[int, str, str]]:
+    """(position, string, encoding) of the long encoded strings in the text, in order."""
+    found = [
+        (m.start(1), m.group(1), "base85")
+        for m in B85_RE.finditer(text)
+        if len(m.group(1)) >= MIN_BLOB_CHARS
+        and B85_ONLY_RE.search(m.group(1))
+        and re.search(r"[0-9]", m.group(1))
+        and re.search(r"[A-Za-z]", m.group(1))
+    ]
+    spans = [(start, start + len(blob)) for start, blob, _ in found]
+    found += [
+        (m.start(), m.group(0), "base64")
+        for m in BLOB_RE.finditer(text)
+        if len(m.group(0)) >= MIN_BLOB_CHARS
+        # base85 の文字列の一部を、base64 として重ねて数えない
+        and not any(a <= m.start() < b for a, b in spans)
+    ]
+    return sorted(found)
+
+
 def scan_blobs(text: str, langs: set[str], where: str, depth: int) -> list[Hit]:
-    """The base64 strings in the text, and the matches in what they unpack to."""
+    """The encoded strings in the text, and the matches in what they unpack to."""
     hits = []
     line_no, counted = 1, 0
-    for m in BLOB_RE.finditer(text):
-        blob = m.group(0)
-        if len(blob) < MIN_BLOB_CHARS:
-            continue
-        line_no += len(NEWLINE_RE.findall(text, counted, m.start()))
-        counted = m.start()
+    for start, blob, encoding in find_blobs(text):
+        line_no += len(NEWLINE_RE.findall(text, counted, start))
+        counted = start
         at = f"{where}:{line_no}"
         if depth < MAX_UNPACK_DEPTH:
-            inner, note = unpack(blob)
+            inner, note = unpack(blob, encoding)
         else:
             inner, note = None, "入れ子が深いので展開していない。中は走査していない"
-        hits.append(Hit("obfuscation", at, f"{len(blob)} 字の埋め込み。{note}", inner))
+        label = "base85 の" if encoding == "base85" else ""
+        hits.append(
+            Hit("obfuscation", at, f"{len(blob)} 字の{label}埋め込み。{note}", inner)
+        )
         if inner is not None:
             hits += scan_source(inner, langs - {"cell"}, f"{at} (展開)", depth + 1)
     return hits

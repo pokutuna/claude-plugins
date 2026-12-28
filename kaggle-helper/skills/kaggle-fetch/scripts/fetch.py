@@ -51,6 +51,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 # 走査の規則は kaggle-audit skill と共用する
@@ -148,6 +149,21 @@ def comments_summary(markdown: str) -> dict:
     }
 
 
+def check_url(markdown: str, path: str) -> None:
+    """Fail unless the extracted page is the one asked for.
+
+    Sessions are shared by name across directories, so another run using the same
+    name can move the page between goto and the extraction.
+    """
+    m = re.search(r"^URL: (\S+)$", markdown, re.MULTILINE)
+    got = urlsplit(m.group(1)).path.rstrip("/") if m else ""
+    if not got.lower().endswith(path.lower()):
+        raise RuntimeError(
+            f"wrong page: expected …{path}, got {m.group(1) if m else 'no URL'}. "
+            "Is another run using the same session name?"
+        )
+
+
 def now_local() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -213,6 +229,7 @@ def record_changes(target: Path, primary: str, new: dict[str, str]) -> int | Non
 
 def fetch_discussion(root: Path, url: str, disc_id: str, browser: Browser) -> dict:
     markdown = browser.extract(url)
+    check_url(markdown, f"/discussion/{disc_id}")
     base = root / "kaggle" / "discussions"
     base.mkdir(parents=True, exist_ok=True)
     dirs = [p for p in base.glob(f"{disc_id}_*") if p.is_dir()]
@@ -284,6 +301,7 @@ def fetch_notebook(
         code_file = Path(tmp) / meta["code_file"]
         # コメントを取れなかったときに、コードだけ新しくして取得済みに見せないよう、ファイルを置く前に取る
         comments = browser.extract(f"https://www.kaggle.com/code/{ref}/comments")
+        check_url(comments, f"/code/{ref}/comments")
         source = (
             f"# {meta['title']}\n\nURL: https://www.kaggle.com/code/{ref}\n取得: {now_local()}\n\n"
             + condense(code_file)

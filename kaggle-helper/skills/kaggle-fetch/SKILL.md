@@ -8,6 +8,7 @@ model: sonnet
 allowed-tools:
   - "Bash(uv run ${CLAUDE_PLUGIN_ROOT}/skills/kaggle-fetch/scripts/fetch.py *)"
   - "Bash(playwright-cli *)"
+  - "Bash(openssl rand -hex 3)"
   - "Bash(kaggle kernels output *)"
   - "Bash(cat .gitignore)"
   - Write
@@ -37,19 +38,25 @@ user-invocable: true
 
 ### Step 1: ブラウザを用意する
 
-ページは playwright-cli のブラウザで読む。セッション名は `kaggle-fetch-1` から順に付ける。
+ページは playwright-cli のブラウザで読む。セッションは名前が同じなら別のディレクトリからも同じブラウザになるので、実行ごとに違う名前を付ける。まず次を 1 回実行し、出た 6 文字を以降の `<run>` に使う。
+
+```bash
+openssl rand -hex 3
+```
+
+セッション名は `kaggle-fetch-<run>-1` から順に付ける。
 
 `--extension` が無ければ、取得する件数ぶん (4 件を超えるときは 4 つ) のセッションでブラウザを開く。ログインしていないヘッドレスのブラウザが開く。
 
 ```bash
-playwright-cli -s=kaggle-fetch-1 open
-playwright-cli -s=kaggle-fetch-2 open
+playwright-cli -s=kaggle-fetch-<run>-1 open
+playwright-cli -s=kaggle-fetch-<run>-2 open
 ```
 
 `--extension` があれば、ユーザーの Chrome に 1 つだけつなぐ。Chrome に Playwright の拡張機能が入っていて、ユーザーがつなぐことを許可する必要がある。
 
 ```bash
-playwright-cli attach --extension --session=kaggle-fetch-1
+playwright-cli attach --extension --session=kaggle-fetch-<run>-1
 ```
 
 playwright-cli は作業ディレクトリに `.playwright-cli/` (ログ) を作る。成果物ではないので、削除せずに残す。
@@ -59,7 +66,7 @@ playwright-cli は作業ディレクトリに `.playwright-cli/` (ログ) を作
 引数のうち、`--outputs` と `--extension` を除いたものと、Step 1 のセッション名をすべて、1 回のコマンドで渡す。
 
 ```bash
-uv run ${CLAUDE_PLUGIN_ROOT}/skills/kaggle-fetch/scripts/fetch.py --session kaggle-fetch-1 --session kaggle-fetch-2 [--listing <ファイル>] <URL や user/slug をすべて>
+uv run ${CLAUDE_PLUGIN_ROOT}/skills/kaggle-fetch/scripts/fetch.py --session kaggle-fetch-<run>-1 --session kaggle-fetch-<run>-2 [--listing <ファイル>] <URL や user/slug をすべて>
 ```
 
 スクリプトは、セッションごとに 1 件ずつ並列に取得する。保存先はリポジトリのルート (git の作業ツリーのルート) の `kaggle/` 以下である。
@@ -106,7 +113,7 @@ kaggle kernels output <ref> -p <absDir>/outputs -o
 
 ### Step 4: ブラウザを閉じ、結果を返す
 
-取得に失敗した件があっても、Step 1 のセッションをすべて閉じる。開いたものは `playwright-cli -s=<セッション名> close`、`--extension` でつないだものは `playwright-cli -s=kaggle-fetch-1 detach` で閉じる。ユーザーの Chrome は閉じない。
+取得に失敗した件があっても、Step 1 のセッションをすべて閉じる。開いたものは `playwright-cli -s=<セッション名> close`、`--extension` でつないだものは `playwright-cli -s=kaggle-fetch-<run>-1 detach` で閉じる。ユーザーの Chrome は閉じない。
 
 次を返す。報告する内容はこれですべてである。
 
@@ -126,7 +133,7 @@ kaggle kernels output <ref> -p <absDir>/outputs -o
 ユーザ: /kaggle-fetch https://www.kaggle.com/competitions/santa-2026/discussion/760095 ozertuu/santa-2026-starter-notebook
 
 手順:
-1. 2 件なので、kaggle-fetch-1 と kaggle-fetch-2 のブラウザを開く
+1. 2 件なので、kaggle-fetch-<run>-1 と kaggle-fetch-<run>-2 のブラウザを開く
 2. 2 件と 2 つのセッション名を、1 回のコマンドで fetch.py に渡す
 3. ブラウザを閉じ、保存先とコメントの件数を返す
 ```
@@ -137,7 +144,7 @@ kaggle kernels output <ref> -p <absDir>/outputs -o
 ユーザ: sacuscreed/public-merge を出力も含めて取得して
 
 手順:
-1. kaggle-fetch-1 のブラウザを開き、fetch.py で取得する
+1. kaggle-fetch-<run>-1 のブラウザを開き、fetch.py で取得する
 2. kaggle kernels output で outputs/ に出力を取得し、outputs/.gitignore を書く
 3. ブラウザを閉じ、保存先と、取得した出力のファイルを返す
 ```
@@ -153,6 +160,11 @@ kaggle kernels output <ref> -p <absDir>/outputs -o
 
 原因: ページの読み込みが遅いか、DOM が変わってスクリプトが要素を見つけられない。
 対処: もう一度実行する。続けて失敗するなら、失敗したことをそのまま返す。
+
+### `wrong page: expected …`
+
+原因: 同じセッション名を使う別の実行が、ページを移動させた。
+対処: Step 1 の `<run>` を取り直して、ブラウザを開くところからやり直す。
 
 ### `goto failed (is the session open?)`
 

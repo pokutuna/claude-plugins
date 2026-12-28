@@ -6,6 +6,7 @@ argument-hint: "[competition-slug] [YYYY-MM-DD[THH:MM]] [discussion|notebook] [�
 allowed-tools:
   - "Bash(uv run ${CLAUDE_PLUGIN_ROOT}/skills/kaggle-updates/scripts/list.py *)"
   - "Bash(playwright-cli *)"
+  - "Bash(openssl rand -hex 3)"
   - "Bash(rg *)"
   - Read
   - Skill
@@ -35,23 +36,24 @@ user-invocable: true
 
 ### Step 1: 一覧を取得する
 
-一覧は playwright-cli のブラウザで読む。`--extension` が無ければ `kaggle-list` という名前のセッションでブラウザを開き、あればユーザーの Chrome につなぐ。Chrome に Playwright の拡張機能が入っていて、ユーザーがつなぐことを許可する必要がある。
+一覧は playwright-cli のブラウザで読む。`--extension` が無ければ `kaggle-list-<run>` という名前のセッションでブラウザを開き、あればユーザーの Chrome につなぐ。
+セッションは名前が同じなら別のディレクトリからも同じブラウザになるので、`<run>` には `openssl rand -hex 3` を 1 回実行して出た 6 文字を使う。Chrome に Playwright の拡張機能が入っていて、ユーザーがつなぐことを許可する必要がある。
 
 ```bash
-playwright-cli -s=kaggle-list open
+playwright-cli -s=kaggle-list-<run> open
 # --extension があるとき
-playwright-cli attach --extension --session=kaggle-list
+playwright-cli attach --extension --session=kaggle-list-<run>
 ```
 
 開いたセッションの名前を渡して、スクリプトを実行する。
 
 ```bash
-uv run ${CLAUDE_PLUGIN_ROOT}/skills/kaggle-updates/scripts/list.py --session kaggle-list [--kind discussion|notebook] [--since <YYYY-MM-DD[THH:MM]>] <slug>
+uv run ${CLAUDE_PLUGIN_ROOT}/skills/kaggle-updates/scripts/list.py --session kaggle-list-<run> [--kind discussion|notebook] [--since <YYYY-MM-DD[THH:MM]>] <slug>
 ```
 
 スクリプトは discussion の一覧と Code タブを読み、`kaggle/` のファイルと比べて、取り込むものの推奨を付ける。1 分ほどかかる。
 
-スクリプトが失敗しても、終わったらセッションを閉じる。開いたものは `playwright-cli -s=kaggle-list close`、つないだものは `playwright-cli -s=kaggle-list detach` で閉じる。ユーザーの Chrome は閉じない。
+スクリプトが失敗しても、終わったらセッションを閉じる。開いたものは `playwright-cli -s=kaggle-list-<run> close`、つないだものは `playwright-cli -s=kaggle-list-<run> detach` で閉じる。ユーザーの Chrome は閉じない。
 playwright-cli は作業ディレクトリに `.playwright-cli/` (ログ) を作る。成果物ではないので、削除せずに残し、コミットにも含めない。
 
 出力は次の JSON である。時刻はローカル時刻。
@@ -175,7 +177,7 @@ notebook (2026-11-13 以降、81 件。スコアは小さいほど良い)
 ### `items` が空
 
 原因: 日付以降に活動が無いか、一覧の DOM が変わって読み取れていない。
-対処: 日付を古くして実行する。それでも空なら、`playwright-cli -s=kaggle-list open <一覧の URL>` と `playwright-cli -s=kaggle-list snapshot` でページの構造を確かめ、ユーザーに伝える。
+対処: 日付を古くして実行する。それでも空なら、`playwright-cli -s=kaggle-list-<run> open <一覧の URL>` と `playwright-cli -s=kaggle-list-<run> snapshot` でページの構造を確かめ、ユーザーに伝える。
 
 ### `goto failed (is the session open?)`
 
