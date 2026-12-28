@@ -193,6 +193,12 @@
       "description": "Connect interactive Claude Code and Codex sessions through shared rooms, so they can ask each other questions and get answers",
       "source": "./tincan",
       "homepage": "https://github.com/pokutuna/claude-plugins/tree/main/tincan"
+    },
+    {
+      "name": "c4-diagram",
+      "description": "C4 モデルでソフトウェアアーキテクチャ図を作成・レビューする。Mermaid で描き、描画結果まで確認する",
+      "source": "./c4-diagram",
+      "homepage": "https://github.com/pokutuna/claude-plugins/tree/main/c4-diagram"
     }
   ]
 }

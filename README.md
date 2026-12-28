@@ -67,3 +67,4 @@ Project-scoped installation has known bugs that prevent installing the same plug
 | [prompts](./prompts/) | Reusable prompts invoked as skills, including excerpts from Anthropic's model-specific prompting guides |
 | [simple-gh-issues](./simple-gh-issues/) | Track GitHub Issues with Issue:owner/repo#N references left in code and docs — create, list, work on, and close |
 | [tincan](./tincan/) | Connect interactive Claude Code and Codex sessions through shared rooms, so they can ask each other questions |
+| [c4-diagram](./c4-diagram/) | Create and review software architecture diagrams with the C4 model, drawn in Mermaid and checked by rendering |
