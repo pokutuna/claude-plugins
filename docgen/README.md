@@ -47,3 +47,5 @@ screenshot.sh <input.html> [--dark] [--no-network] [--width N] [--height N] [-o 
 - [mathbullet/skills](https://github.com/mathbullet/skills/blob/main/plugins/html/skills/html/SKILL.md)（Hayate Funakura / `@mathbullet`）
   - skill、design-system を参考に `html` を実装
 - [japanese-tech-writing/SKILL](https://gist.github.com/k16shikano/fd287c3133457c4fd8f5601d34aa817d)（Keiichiro Shikano / `@k16shikano`）
+- [文章のAIっぽさを抑えるプロンプト](https://imoz.jp/scraps/202610_humanizer.html) (Kentaro Imajo / `@imos`)
+  - 留保、命名、推敲、列挙の規則を参考に `writing` へ追加
