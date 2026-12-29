@@ -14,18 +14,27 @@
 ```
 この設計メモから C4 図を描いて
 このリポジトリのアーキテクチャ図を描いて
+新しく入る人向けに、このシステムの構成を説明するページを作って
+スライドに貼るコンテナ図がほしい
 docs/architecture.md の構成図をレビューして
 ```
 
 - 指定がなければ、コンテキスト図とコンテナ図の 2 枚を描く
-- コードベースから描くときは、要素と矢印ごとに根拠のファイルと行を示し、推測と区別する
+- 図は依頼に合わせて、返答に載せる Mermaid、文書への書き込み、解説付きの Markdown ページ、PNG または SVG の画像のどれかで渡す
+- 図には確かめられた事実だけを描き、確かめられなかったものは図の外に書く
+- コードベースから描くときは、要素と矢印ごとに根拠のファイルと行を示す
 - レビューでは、重要な順の指摘と修正版の図を返す
 
-## 描画の確認
+## 描画の確認と画像の出力
 
-`scripts/render.py` は、Markdown 内の Mermaid をヘッドレス Chrome で描画し、PNG に保存する。
-Python 3、Chrome または Chromium、ネットワーク接続が必要になる。Mermaid 本体は CDN から読み込み、図の内容は外部に送らない。
-これらがない環境でも図は作れるが、描画は確認されない。
+[merman](https://github.com/Latias94/merman) の CLI を使う。ブラウザもネットワーク接続も要らず、図の内容は外部に送らない。
+
+```bash
+brew install merman-cli
+```
+
+macOS 以外では、[merman-cli のインストール方法](https://github.com/Latias94/merman/tree/main/crates/merman-cli#install)を参照する。
+入っていなくても Mermaid の図は作れるが、描画は確認されず、画像も出力できない。
 
 ## Installation
 
