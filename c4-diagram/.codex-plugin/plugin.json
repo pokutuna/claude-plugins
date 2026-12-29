@@ -1,0 +1,33 @@
+{
+  "name": "c4-diagram",
+  "version": "0.1.0",
+  "description": "C4 モデルでソフトウェアアーキテクチャ図を作成・レビューする。Mermaid で描き、描画結果まで確認する",
+  "author": {
+    "name": "pokutuna"
+  },
+  "homepage": "https://github.com/pokutuna/claude-plugins/tree/main/c4-diagram",
+  "license": "MIT AND CC-BY-4.0",
+  "keywords": [
+    "c4-model",
+    "architecture",
+    "diagram",
+    "mermaid"
+  ],
+  "repository": "https://github.com/pokutuna/claude-plugins",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "C4 Diagram",
+    "shortDescription": "Draw and review C4 model diagrams",
+    "longDescription": "Create and review software architecture diagrams with the C4 model, from design notes or a codebase. Draws them in Mermaid, renders them to check the layout, and cites file and line evidence when working from code.",
+    "developerName": "pokutuna",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Draw a C4 container diagram of this repository"
+    ],
+    "brandColor": "#0369A1"
+  }
+}

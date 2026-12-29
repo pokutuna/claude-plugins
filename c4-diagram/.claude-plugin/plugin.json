@@ -1,0 +1,16 @@
+{
+  "name": "c4-diagram",
+  "version": "0.1.0",
+  "description": "C4 モデルでソフトウェアアーキテクチャ図を作成・レビューする。Mermaid で描き、描画結果まで確認する",
+  "author": {
+    "name": "pokutuna"
+  },
+  "license": "MIT AND CC-BY-4.0",
+  "keywords": [
+    "c4-model",
+    "architecture",
+    "diagram",
+    "mermaid"
+  ],
+  "homepage": "https://github.com/pokutuna/claude-plugins/tree/main/c4-diagram"
+}
