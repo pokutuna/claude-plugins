@@ -8,6 +8,7 @@ Two entry points share one bundled CLI (`bin/notify.sh`):
 
 **Automatic hook** (`Notification` event)
 - Fires on idle prompts and permission requests
+- **Background-aware**: skips the idle prompt right after Claude starts a background task and waits for it; you are notified when the task finishes. Permission requests are not affected
 - **Display-aware (macOS)**: skips sending when the display is on, so you only get pinged when you're actually away
 - **Context-rich body**: title shows the repository name (cwd basename); body includes the hook message plus a short excerpt of the last assistant turn so you can tell at a glance what finished
 - **Per-session quiet window**: 180 seconds. Repeats from the *same* session are delivered silently (`sound=none`, low priority); a different session always plays a sound
@@ -87,7 +88,9 @@ flowchart TD
     C -- no --> X
     C -- yes --> D{display on?}
     D -- yes --> X
-    D -- no --> S{same session within<br>quiet window?}
+    D -- no --> B{idle prompt after starting<br>a background task?}
+    B -- yes --> X
+    B -- no --> S{same session within<br>quiet window?}
     S -- yes --> Q[POST silent: sound=none priority=-1]
     S -- no --> P[POST with default sound]
 ```
@@ -108,6 +111,18 @@ State is stored at `${XDG_STATE_HOME:-~/.local/state}/claude-pushover-notify.con
 On macOS, the script reads `pmset -g assertions` and skips notifications while the system-wide `UserIsActive` assertion is set to `1` — i.e. input devices are in use and the display is lit. The assertion is released about 180 seconds after the last input event (around the time the display sleeps), at which point notifications go through.
 
 On non-macOS systems (or when `pmset` is unavailable), this check is skipped and notifications are always sent.
+
+## Background tasks
+
+Claude Code sends the same idle notification whether Claude is done or only waiting for a background command. To tell them apart, a `Stop` hook saves the ids of the running `background_tasks` in `claude-pushover-notify.tasks/<session-id>` (next to the state file) and compares them with the previous `Stop`:
+
+| At the end of a turn | Idle prompt |
+|---|---|
+| A task is running that was not there at the previous `Stop` | Skipped — Claude resumes when the task finishes |
+| No new task, even if older ones (such as a dev server) are still running | Sent |
+
+- With several jobs running, you get a notification as each one finishes.
+- The turn that starts a dev server sends no idle prompt, even if the rest of its work is done.
 
 ## Quiet window
 

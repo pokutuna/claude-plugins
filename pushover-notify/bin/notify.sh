@@ -8,7 +8,9 @@
 #   status                       Show current state
 #   send [OPTIONS] [MESSAGE]     Send a notification now (skill / user / AI)
 #   hook                         Hook mode: read JSON from stdin, apply
-#                                enable/display/cooldown gates, then send
+#                                enable/display/waiting/cooldown gates, then send
+#   track                        Stop hook mode: read JSON from stdin, remember
+#                                whether a new background task was started
 #
 # `send` ignores the enable flag — it is an explicit action. `hook` is the
 # gated entry point used by the Notification hook.
@@ -19,6 +21,11 @@
 #     [global] last-sent    = <epoch>          # last hook send time (any session)
 #     [global] last-session = <session-id>     # session that triggered last hook send
 #
+# Background tasks at the session's last Stop (JSON):
+#   ${XDG_STATE_HOME:-~/.local/state}/claude-pushover-notify.tasks/<session-id>
+#     ids     = running task ids
+#     waiting = true if any of them was not running at the Stop before
+#
 # Environment:
 #   PUSHOVER_TOKEN  (required to actually send)
 #   PUSHOVER_USER   (required to actually send)
@@ -27,6 +34,7 @@ set -uo pipefail
 
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}"
 CONFIG_FILE="$STATE_DIR/claude-pushover-notify.conf"
+TASKS_DIR="$STATE_DIR/claude-pushover-notify.tasks"
 API_URL="https://api.pushover.net/1/messages.json"
 # Within this window after the last hook send from the SAME session, the next
 # hook notification is delivered silently (sound=none) instead of dropped.
@@ -324,6 +332,29 @@ cmd_send() {
     pushover_post
 }
 
+# The Notification payload does not say why the session is idle, but the Stop
+# payload lists running background tasks. Only a task that was not there at the
+# previous Stop counts as waiting: a dev server that keeps running must not hide
+# the notification for a job that finished next to it.
+cmd_track() {
+    command -v jq >/dev/null 2>&1 || exit 0
+
+    local input session_id file prev
+    input=$(cat)
+    session_id=$(echo "$input" | jq -r '.session_id // ""' 2>/dev/null)
+    [[ -n "$session_id" ]] || exit 0
+
+    mkdir -p "$TASKS_DIR"
+    file="$TASKS_DIR/$session_id"
+    prev=$(jq -c . "$file" 2>/dev/null)
+    [[ -n "$prev" ]] || prev='{}'
+    echo "$input" | jq -c --argjson prev "$prev" '
+        [.background_tasks[]?.id] as $ids
+        | {ids: $ids, waiting: ($ids - ($prev.ids // []) | length > 0)}
+    ' > "$file" 2>/dev/null
+    exit 0
+}
+
 cmd_hook() {
     [[ "$(get_enabled)" == "true" ]] || exit 0
     check_credentials || exit 0
@@ -333,11 +364,18 @@ cmd_hook() {
     local input
     input=$(cat)
 
-    local hook_message session_id transcript_path cwd
+    local hook_message notification_type session_id transcript_path cwd
     hook_message=$(echo "$input" | jq -r '.message // ""' 2>/dev/null)
+    notification_type=$(echo "$input" | jq -r '.notification_type // ""' 2>/dev/null)
     session_id=$(echo "$input"   | jq -r '.session_id // ""' 2>/dev/null)
     transcript_path=$(echo "$input" | jq -r '.transcript_path // ""' 2>/dev/null)
     cwd=$(echo "$input" | jq -r '.cwd // ""' 2>/dev/null)
+
+    # Idle only until the task just started finishes; Claude resumes by itself.
+    if [[ "$notification_type" == "idle_prompt" ]] \
+        && jq -e '.waiting' "$TASKS_DIR/$session_id" >/dev/null 2>&1; then
+        exit 0
+    fi
 
     [[ -z "$hook_message" ]] && hook_message="needs your attention"
 
@@ -400,9 +438,10 @@ case "${1:-}" in
     status)  cmd_status ;;
     send)    shift; cmd_send "$@" ;;
     hook)    cmd_hook ;;
+    track)   cmd_track ;;
     # Back-compat: previous hooks.json used `send` as the hook entry point.
     *)
-        echo "Usage: $0 {enable|disable|toggle|status|send|hook}" >&2
+        echo "Usage: $0 {enable|disable|toggle|status|send|hook|track}" >&2
         exit 1
         ;;
 esac
