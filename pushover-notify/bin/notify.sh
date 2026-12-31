@@ -132,35 +132,37 @@ pushover_post() {
 }
 
 # Extract a short context summary from the transcript file.
-# For each assistant turn (scanned from newest first), combine the trimmed text
-# content with any tool_use names ("[ToolName]") in turn order so a short header
-# like "結果サマリ:" still carries the following tool call into the notification.
-# Returns the first non-empty result, truncated to 160 chars.
+# For each assistant entry, combine the text content with any tool_use names
+# ("[ToolName]") in order so a short header like "結果サマリ:" still carries the
+# following tool call into the notification. Returns the first non-empty line of
+# the last entry that has one, truncated to 160 chars.
+# Stick to POSIX options and jq here: `tail -r`, `cut -c` etc. differ between
+# BSD and GNU.
 transcript_summary() {
     local path="$1"
     [[ -n "$path" && -r "$path" ]] || return 0
     command -v jq >/dev/null 2>&1 || return 0
 
-    # tail -r reverses lines on BSD (macOS) and GNU coreutils; tac would
-    # require coreutils on macOS, so prefer tail -r for portability.
-    tail -r "$path" 2>/dev/null | jq -r '
-        select(.type == "assistant")
-        | .message.content // []
-        | [
-            .[]
-            | if .type == "text" then (.text // "")
-              elif .type == "tool_use" then "[" + .name + "]"
-              else empty
-              end
-          ]
-        | join(" ")
-    ' 2>/dev/null | awk '
-        {
-            gsub(/^[[:space:]]+|[[:space:]]+$/, "")
-            gsub(/\n+/, " ")
-        }
-        NF > 0 { print; exit }
-    ' | cut -c1-160
+    # Transcripts can reach hundreds of MB, so read only the end. The last line may
+    # still be being written, so skip lines that do not parse.
+    tail -n 500 "$path" | jq -Rrn '
+        reduce (
+            inputs
+            | select(contains("\"assistant\""))
+            | fromjson?
+            | select(.type == "assistant")
+            | [
+                .message.content[]?
+                | if .type == "text" then (.text // "")
+                  elif .type == "tool_use" then "[" + .name + "]"
+                  else empty
+                  end
+              ]
+            | join(" ")
+            | first(split("\n")[] | gsub("^\\s+|\\s+$"; "") | select(. != ""))
+        ) as $line (""; $line)
+        | .[0:160]
+    ' 2>/dev/null
 }
 
 # Pretty repo name from cwd: basename, falling back to "cwd".
@@ -226,8 +228,7 @@ cmd_status() {
     last_session=$(get_last_session)
     if [[ "$last_sent" != "0" ]]; then
         local last_time
-        last_time=$(date -r "$last_sent" '+%Y-%m-%d %H:%M:%S' 2>/dev/null \
-            || date -d "@$last_sent" '+%Y-%m-%d %H:%M:%S' 2>/dev/null \
+        last_time=$(jq -rn --argjson t "$last_sent" '$t | strflocaltime("%Y-%m-%d %H:%M:%S")' 2>/dev/null \
             || echo "$last_sent")
         echo "Last sent: $last_time"
         [[ -n "$last_session" ]] && echo "Last session: $last_session"
@@ -388,7 +389,7 @@ cmd_hook() {
     else
         TITLE="$hook_message"
     fi
-    TITLE=$(printf '%s' "$TITLE" | cut -c1-80)
+    TITLE=$(jq -rn --arg t "$TITLE" '$t[0:80]')
 
     # Body: the last assistant activity excerpt, if we can extract one.
     # If not, fall back to the hook message so the notification is not empty.
